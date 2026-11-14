@@ -1,0 +1,15 @@
+{
+  "note": "Main frame f = the f-th call of game.ekCore.update (0 = first main frame). An input event at frame f is dispatched just before frame f runs. Keys: W 87, A 65, S 83, D 68.",
+  "prelude": { "clicktoplayFrames": 30, "clicktoplayShotFrame": 29, "splashShotUpdate": 30 },
+  "routes": {
+    "spawn":   { "frames": 151, "input": [], "shots": [0, 42, 43, 45, 60, 90, 150], "targets": [0, 43, 60, 90, 150] },
+    "W":       { "frames": 91, "input": [[0, "W", 1], [60, "W", 0]], "shots": [20, 40, 59, 90], "targets": [59] },
+    "A":       { "frames": 91, "input": [[0, "A", 1], [60, "A", 0]], "shots": [20, 40, 59, 90], "targets": [59] },
+    "S":       { "frames": 91, "input": [[0, "S", 1], [60, "S", 0]], "shots": [20, 40, 59, 90], "targets": [59] },
+    "D":       { "frames": 91, "input": [[0, "D", 1], [60, "D", 0]], "shots": [20, 40, 59, 90], "targets": [59] },
+    "wallhug": { "frames": 420, "input": [[0, "D", 1], [330, "W", 1], [420, "D", 0], [420, "W", 0]], "shots": [150, 290, 330, 360, 419], "targets": [330] },
+    "corner":  { "frames": 200, "input": [[0, "W", 1], [0, "A", 1], [200, "W", 0], [200, "A", 0]], "shots": [100, 150, 199], "targets": [150] },
+    "long":    { "frames": 1610, "segments": [["D", 260], ["S", 165], ["A", 375], ["W", 300], ["D", 120], ["WD", 60], ["D", 150], ["S", 40], ["SD", 80], ["A", 60]],
+                 "shots": [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1609], "targets": [800] }
+  }
+}

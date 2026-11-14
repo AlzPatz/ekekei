@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/spikes/">
+    <Project Path="spikes/YakFit/YakFit.csproj" />
+    <Project Path="spikes/YakFit.Tests/YakFit.Tests.csproj" />
+  </Folder>
+</Solution>

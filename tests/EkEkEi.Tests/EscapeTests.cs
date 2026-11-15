@@ -50,19 +50,23 @@ public class EscapeTests
     }
 }
 
-/// <summary>An <see cref="IInput"/> fake: Esc pressed/released as given, every other member its type's default.</summary>
+/// <summary>An <see cref="IInput"/> fake: Esc pressed/released and F2 released as given, every other member its type's default.</summary>
 public class FakeInput : DispatchProxy
 {
     public bool EscPressed { get; set; }
 
     public bool EscReleased { get; set; }
 
+    public bool F2Released { get; set; }
+
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {
         var isEsc = args is { Length: > 0 } && args[0] is KeyCode k && k == KeyCode.Escape;
+        var isF2 = args is { Length: > 0 } && args[0] is KeyCode f && f == KeyCode.F2;
         return targetMethod!.Name switch
         {
             "WasKeyReleasedThisFrame" when isEsc => EscReleased,
+            "WasKeyReleasedThisFrame" when isF2 => F2Released,
             "WasKeyPressedThisFrame" when isEsc => EscPressed,
             _ => PlainProxy.Default(targetMethod),
         };
@@ -74,12 +78,13 @@ public class FakeInputServices : DispatchProxy
 {
     public IInput InputProxy { get; set; } = null!;
 
-    public static IServices Create(bool escReleased, bool escPressed = false)
+    public static IServices Create(bool escReleased, bool escPressed = false, bool f2Released = false)
     {
         var input = DispatchProxy.Create<IInput, FakeInput>();
         var fake = (FakeInput)(object)input;
         fake.EscPressed = escPressed;
         fake.EscReleased = escReleased;
+        fake.F2Released = f2Released;
         var services = DispatchProxy.Create<IServices, FakeInputServices>();
         ((FakeInputServices)(object)services).InputProxy = input;
         return services;

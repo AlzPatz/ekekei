@@ -20,7 +20,15 @@ The app opens an 800×800 window: "click to play" → a left click → a blank s
 main screen. **Esc quits.** The window is resizable (minimum 400×400); the 800×800 picture is scaled "sharp bilinear"
 (a nearest-pixel copy to the largest whole multiple that fits, then a bilinear copy into a centred square, black bars
 on the extra axis). At start the window grows to the largest whole multiple of 800×800 that fits the monitor, except
-in a check run. The keys are W/A/S/D (held), the left mouse button, Esc, and Tab with `EKEKEI_DEBUG=1`.
+in a check run. The keys are W/A/S/D (held), the left mouse button, Esc, F2 (flips the look, below), and Tab with `EKEKEI_DEBUG=1`.
+
+**Two looks.** The shipped look (the default) is what the 2015 site showed: walls lit by the echo only, and no player.
+The intended look fixes the original's attribute bug Q1 (`e_graphics.js:649` stores the `aTexCoord` location under
+`attribute_aColour`, so the floor-under-echo pass at `:1507-1511` draws nothing), so the echo rings on the floor and
+the player circle show; it matches the reference's variant c (`reference/p0/frames-c/` is c-nonoise, compare with
+`--variant c-nonoise`). Shipped is the default because the port reproduces what players saw (decision e46ed1a9), and
+the player shows only behind the switch (decision 14895ecd). Turn it on with `EKEKEI_INTENDED=1` or `--intended`;
+F2 flips it at runtime and doesn't affect play (W/A/S/D and Esc are the only game keys).
 
 ## Switches
 
@@ -36,6 +44,7 @@ makes a check run (the window stays 800×800).
 | `EKEKEI_AUTOCLICK_TICKS` | Comma-separated steps on which a left release is reported at the picture centre. |
 | `EKEKEI_DEBUG` | Exactly `1`: Tab cycles the screens (clicktoplay → splash → main). |
 | `EKEKEI_NOISE` | Exactly `0`: the post-process static is off (a black 1×1 texture is bound in place of `noise.png`), as the reference's noise-off variant b (`reference/p0/frames-b/`). Anything else keeps the static on. |
+| `EKEKEI_INTENDED` | Exactly `1`: start in the intended look (see "Two looks"). The command-line option `--intended` does the same (`dotnet run --project src/EkEkEi -- --intended`). Anything else starts in the shipped look; F2 flips it at runtime. |
 | `EKEKEI_DUMP_TARGETS` | A directory: at each `EKEKEI_SHOT_TICKS` step on the main screen, also writes the render targets BASE, WARP, ECHO and LEVEL as raw RGBA `<dir>/<TARGET>_tick_<N>.png` (alpha kept, top row = GL's top row). Needs `EKEKEI_SHOT_DIR` and `EKEKEI_SHOT_TICKS`; `EKEKEI_SHOT_EXIT` waits for these files too. |
 
 ## Step numbering

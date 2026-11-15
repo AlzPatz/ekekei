@@ -31,6 +31,8 @@ namespace EkEkEi;
 /// post-process; <see cref="ScreenPasses"/>, <see cref="QueueScreenPasses"/>) draw the game picture into outRT.
 /// EKEKEI_NOISE=0 swaps the post-process static for a black 1×1 (<see cref="NoiseSettings"/>).
 /// EKEKEI_DUMP_TARGETS writes the pass 1-4b targets at the capture ticks (<see cref="TargetDump"/>).
+/// EKEKEI_INTENDED=1 or the argument --intended starts in the intended look (<see cref="IntendedLookSettings"/>,
+/// <see cref="RenderPipeline.IntendedLook"/>); a released F2 flips it at runtime on any screen. Off by default.
 /// </summary>
 public sealed class EkEkEiApp : IApplication
 {
@@ -99,11 +101,24 @@ public sealed class EkEkEiApp : IApplication
     // The default size is applied once; a repeated CreateResources must not undo a size the user has chosen since.
     private bool _defaultSizeApplied;
 
+    // EKEKEI_INTENDED=1 / --intended at start, F2 flips it (copied onto RenderPipeline.IntendedLook each frame).
+    private bool _intendedLook;
+
     public EkEkEiApp()
+        : this(Array.Empty<string>())
+    {
+    }
+
+    /// <summary>The app with the command-line <paramref name="args"/> (read for <see cref="IntendedLookSettings.Flag"/>).</summary>
+    public EkEkEiApp(IReadOnlyList<string> args)
     {
         _capture = new FrameCapture(_captureSettings);
         _dump = new TargetDump(TargetDumpSettings.FromEnvironment(), _captureSettings);
+        _intendedLook = IntendedLookSettings.FromEnvironment(args).Enabled;
     }
+
+    /// <summary>The intended look is on (<see cref="IntendedLookSettings"/>, F2); false by default (the shipped look).</summary>
+    public bool IntendedLook => _intendedLook;
 
     /// <summary>The render passes 1-4b (after <see cref="CreateResources"/>).</summary>
     public RenderPipeline? Pipeline => _pipeline;
@@ -406,6 +421,12 @@ public sealed class EkEkEiApp : IApplication
             _scenes.Cycle();
         }
 
+        // F2 flips the intended look on any screen (not a game key: only W/A/S/D and Esc are).
+        if (input.WasKeyReleasedThisFrame(KeyCode.F2))
+        {
+            _intendedLook = !_intendedLook;
+        }
+
         // Esc quits on its release (decision: "Esc quits"). False ends the yak2d loop.
         if (_escapeGuard.RequestsQuit(
                 input.WasKeyPressedThisFrame(KeyCode.Escape), input.WasKeyReleasedThisFrame(KeyCode.Escape)))
@@ -477,6 +498,11 @@ public sealed class EkEkEiApp : IApplication
         queue.ClearColour(_outRT, Black);
         queue.ClearDepth(_outRT);
         queue.Draw(_stage, _camera, _outRT);
+        if (_pipeline is not null)
+        {
+            _pipeline.IntendedLook = _intendedLook;
+        }
+
         QueueRenderPasses(queue, _scenes.Current, _pipeline, _graphics.Shockwaves, _dump, _capture.PendingTicks);
         QueueScreenPasses(queue, _scenes.Current, _pipeline, _screen, _noiseSettings.Enabled ? _noise : _black, _outRT);
         Present(queue, _capture, _outRT, _prescaled, _letterbox, windowRenderTarget);

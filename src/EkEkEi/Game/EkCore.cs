@@ -6,8 +6,9 @@ namespace EkEkEi.Game;
 /// <summary>
 /// The main-screen game core, ported from <c>legacy/altplayground.xyz/js/game/ek_core.js:30-85</c>
 /// (<c>initialise</c>, <c>update</c>, <c>checkInput</c>, <c>updateCamera</c>, <c>checkForPolysInArea</c>). The camera
-/// fields stand in for <c>graphics.camera_x/_y</c> and <c>camera_last_x/_y</c> (<c>e_graphics.js:103-104</c>). The later
-/// stages of <c>update</c> are empty stubs in their JS order, filled by later tickets.
+/// fields stand in for <c>graphics.camera_x/_y</c> and <c>camera_last_x/_y</c> (<c>e_graphics.js:103-104</c>).
+/// <c>runRayCastScan</c> and <c>drawVisibleLevel</c> (ek_core.js:87-93) drive the <c>RayCastDriver</c>; the
+/// other later stages of <c>update</c> are empty stubs in their JS order, filled by later tickets.
 /// </summary>
 public sealed class EkCore
 {
@@ -20,9 +21,28 @@ public sealed class EkCore
     /// <summary>ek_core.js:11 <c>this.wall_edge_skewed = true</c>.</summary>
     public const bool WallEdgeSkewed = true;
 
+    /// <summary>ek_core.js:3 <c>this.draw_floor = true</c>.</summary>
+    public const bool DrawFloor = true;
+
+    /// <summary>ek_core.js:5 <c>this.depth_floor = 0.9</c>.</summary>
+    public const double DepthFloor = 0.9;
+
+    /// <summary>ek_core.js:7 <c>this.col_floor = new col4(1.0, 1.0, 1.0, 1.0)</c>.</summary>
+    public static readonly (double R, double G, double B, double A) ColFloor = (1.0, 1.0, 1.0, 1.0);
+
+    /// <summary>ek_core.js:13 <c>this.lineOfSight_numSegments = 360</c>.</summary>
+    public const int LineOfSightNumSegments = 360;
+
+    /// <summary>ek_core.js:14 <c>this.lineOfSight_distance = 375</c>.</summary>
+    public const double LineOfSightDistance = 375.0;
+
     public readonly LevelMap Map;
     public readonly Geo Geo;
     public readonly Player Player;
+    public readonly RayCastDriver RayCastDriver;
+
+    /// <summary>The frame's draw requests: cleared at the start of <see cref="Update"/>, so afterwards it holds that frame's.</summary>
+    public readonly DrawList DrawList = new();
 
     public double CameraX;
     public double CameraY;
@@ -43,6 +63,7 @@ public sealed class EkCore
         Map = map;
         Geo = new Geo(map.Polys);
         Player = new Player(map, Geo);
+        RayCastDriver = new RayCastDriver(map, Geo);
         CameraX = 0;
         CameraY = 0;
         CameraLastX = 0.0;
@@ -52,6 +73,8 @@ public sealed class EkCore
     // ek_core.js:38-53
     public void Update(HeldKeys keys)
     {
+        // Stands in for the per-frame reset of the JS graphics request queue.
+        DrawList.Clear();
         CheckInput(keys);
         UpdateCamera();
         CheckForPolysInArea();
@@ -104,11 +127,17 @@ public sealed class EkCore
     // ek_core.js:42 echoSystem.update(): later ticket.
     private void EchoUpdate() { }
 
-    // ek_core.js:87-89: later ticket.
-    private void RunRayCastScan() { }
+    // ek_core.js:87-89: the line-of-sight scan against the screen query's found polys.
+    private void RunRayCastScan()
+    {
+        RayCastDriver.ScanArea(Player.Pos, LineOfSightDistance, LineOfSightNumSegments, WallEdgeSkewed);
+    }
 
-    // ek_core.js:91-93: later ticket.
-    private void DrawVisibleLevel() { }
+    // ek_core.js:91-93: queue the visible floor (draw_floor true, draw_walls false).
+    private void DrawVisibleLevel()
+    {
+        RayCastDriver.SubmitLevelRenderRequests(DrawList, DrawFloor, DepthFloor, ColFloor.R, ColFloor.G, ColFloor.B, ColFloor.A);
+    }
 
     // ek_core.js:95-97: later ticket (echo map only; no visible player in the shipped look).
     private void DrawCharacter() { }

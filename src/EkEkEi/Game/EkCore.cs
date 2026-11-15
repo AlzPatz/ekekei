@@ -10,7 +10,10 @@ namespace EkEkEi.Game;
 /// <c>runRayCastScan</c> and <c>drawVisibleLevel</c> (ek_core.js:87-93) drive the <c>RayCastDriver</c>;
 /// <c>echoSystem.update</c> (:42) drives the <see cref="Game.EchoSystem"/>, <c>drawCharacter</c> (:45) puts the player
 /// circle into the echo two-tri list and <c>doTestStuff</c> (:369-381) fires an echo (and the P7 shockwave hook) every
-/// 0.7 s. The other later stages of <c>update</c> are empty stubs in their JS order, filled by later tickets.
+/// 0.7 s. <c>createSkewedWallSegments</c> (:99-263) trims the echo wall segments to the line-of-sight edgePolys and
+/// extrudes them into slabs, and the full-wall branch of <c>updateDebug</c> (:326-366) turns each slab into two wall
+/// triangles in the <see cref="Game.DrawList"/>. The JS reaches <c>updateDebug</c> only because <c>debug = true</c>; the
+/// walls are the whole visible picture, so the port treats them as the normal path with no debug flag (Q11).
 /// </summary>
 public sealed class EkCore
 {
@@ -37,6 +40,30 @@ public sealed class EkCore
 
     /// <summary>ek_core.js:14 <c>this.lineOfSight_distance = 375</c>.</summary>
     public const double LineOfSightDistance = 375.0;
+
+    /// <summary>ek_core.js:10 <c>this.wall_render_height = 1000.0</c>.</summary>
+    public const double WallRenderHeight = 1000.0;
+
+    /// <summary>ek_core.js:16 <c>this.max_num_filtered_wall_segments = 1024</c>.</summary>
+    public const int MaxNumFilteredWallSegments = 1024;
+
+    /// <summary>The depth literal of the updateDebug full-wall triangles (ek_core.js:334, :353).</summary>
+    public const double DepthWallTri = 0.8;
+
+    /// <summary>ek_core.js:17 <c>num_filtered_wall_segments</c>.</summary>
+    public int NumFilteredWallSegments;
+
+    // ek_core.js:18-27: the filteredWallSeg_* Float32Arrays.
+    public readonly float[] FilteredWallSeg_s0_x = new float[MaxNumFilteredWallSegments];
+    public readonly float[] FilteredWallSeg_s0_y = new float[MaxNumFilteredWallSegments];
+    public readonly float[] FilteredWallSeg_s1_x = new float[MaxNumFilteredWallSegments];
+    public readonly float[] FilteredWallSeg_s1_y = new float[MaxNumFilteredWallSegments];
+    public readonly float[] FilteredWallSeg_e0_x = new float[MaxNumFilteredWallSegments];
+    public readonly float[] FilteredWallSeg_e0_y = new float[MaxNumFilteredWallSegments];
+    public readonly float[] FilteredWallSeg_e1_x = new float[MaxNumFilteredWallSegments];
+    public readonly float[] FilteredWallSeg_e1_y = new float[MaxNumFilteredWallSegments];
+    public readonly float[] FilteredWallSeg_s_f = new float[MaxNumFilteredWallSegments];
+    public readonly float[] FilteredWallSeg_e_f = new float[MaxNumFilteredWallSegments];
 
     public readonly LevelMap Map;
     public readonly Geo Geo;
@@ -95,6 +122,8 @@ public sealed class EkCore
         }
 
         DoTestStuff();
+        // The JS gates this on `debug` (ek_core.js:50-52, core.js:31 debug = true); the wall slabs are the normal
+        // path in the port (Q11), so it always runs.
         UpdateDebug();
 
         // e_graphics.js:1330-1332: the end-of-render store of the camera as camera_last.
@@ -156,8 +185,194 @@ public sealed class EkCore
         DrawList.AddDebugCircleWorld(Player.Pos, Player.CharRadius, Player.NumDivs, Player.ColR);
     }
 
-    // ek_core.js:99-: later ticket.
-    private void CreateSkewedWallSegments() { }
+    // ek_core.js:99-263 createSkewedWallSegments: trims each echo wall segment to the line-of-sight edgePoly on the same
+    // edge and extrudes it along the skew normals by wall_render_height. Every intermediate is a double (JS number);
+    // the stores cast to float (Float32Array).
+    //
+    // JS-ism (ek_core.js:108-111): view_n0_x and view_n1_y are each declared twice, so view_n0_y and view_n1_x are
+    // undeclared implicit globals. Both branches at :174-190 assign all four before any read, so no value carries over
+    // between iterations or frames, and plain double locals reproduce exactly what runs.
+    private void CreateSkewedWallSegments()
+    {
+        NumFilteredWallSegments = 0;
+
+        double echo_f0;
+        double echo_f1;
+        double echo_s0;
+        double echo_s1;
+        double view_f0;
+        double view_f1;
+        double view_n0_x;
+        double view_n0_y;
+        double view_n1_x;
+        double view_n1_y;
+
+        int poly;
+        int edge0;
+        int edge1;
+
+        double calc_v_width;
+        double calc_e_width;
+        double calc_s_width;
+        double calc_v_f0; // These 4 fracs are not edge frac values, just frac of the segments
+        double calc_v_f1;
+        double calc_e_f0;
+        double calc_e_f1;
+        double calc_l;
+
+        double res_f0;
+        double res_f1;
+        double res_s0;
+        double res_s1;
+        double res_n0_x;
+        double res_n0_y;
+        double res_n1_x;
+        double res_n1_y;
+
+        double p0_x;
+        double p0_y;
+        double p1_x;
+        double p1_y;
+
+        var echo = EchoSystem;
+        var rcd = RayCastDriver;
+
+        for (var seg_echo = 0; seg_echo < echo.NumWallSegments; seg_echo++)
+        {
+            for (var seg_view = 0; seg_view < rcd.NumEdgePolys; seg_view++)
+            {
+                if (rcd.EdgePolys_pIndex[seg_view] == echo.Seg_pIndex[seg_echo] &&
+                    rcd.EdgePolys_vIndex[seg_view] == echo.Seg_vIndex[seg_echo])
+                {
+                    if (NumFilteredWallSegments >= MaxNumFilteredWallSegments)
+                    {
+                        Console.WriteLine("WARNING: Max Filtered Wall Segments Hit, Skipping...");
+                        continue;
+                    }
+
+                    // Store to make this less verbose
+                    poly = rcd.EdgePolys_pIndex[seg_view];
+                    edge0 = rcd.EdgePolys_vIndex[seg_view];
+                    edge1 = edge0 + 1;
+                    if (edge1 >= Map.Polys[poly].Num)
+                    {
+                        edge1 = 0;
+                    }
+
+                    // Each segment's lowest fraction along the edge becomes the 0 version.
+                    if (echo.Seg_sFrac[seg_echo] < echo.Seg_eFrac[seg_echo])
+                    {
+                        echo_f0 = echo.Seg_sFrac[seg_echo];
+                        echo_f1 = echo.Seg_eFrac[seg_echo];
+                        echo_s0 = echo.Seg_sStrength[seg_echo];
+                        echo_s1 = echo.Seg_eStrength[seg_echo];
+                    }
+                    else
+                    {
+                        // Swap the order
+                        echo_f1 = echo.Seg_sFrac[seg_echo];
+                        echo_f0 = echo.Seg_eFrac[seg_echo];
+                        echo_s1 = echo.Seg_sStrength[seg_echo];
+                        echo_s0 = echo.Seg_eStrength[seg_echo];
+                    }
+
+                    // Same again for those coming from the view raycast system
+                    if (rcd.EdgePolys_f0[seg_view] < rcd.EdgePolys_f1[seg_view])
+                    {
+                        view_f0 = rcd.EdgePolys_f0[seg_view];
+                        view_f1 = rcd.EdgePolys_f1[seg_view];
+                        view_n0_x = rcd.EdgePolys_n0_x[seg_view];
+                        view_n0_y = rcd.EdgePolys_n0_y[seg_view];
+                        view_n1_x = rcd.EdgePolys_n1_x[seg_view];
+                        view_n1_y = rcd.EdgePolys_n1_y[seg_view];
+                    }
+                    else
+                    {
+                        // Swap the order
+                        view_f1 = rcd.EdgePolys_f0[seg_view];
+                        view_f0 = rcd.EdgePolys_f1[seg_view];
+                        view_n1_x = rcd.EdgePolys_n0_x[seg_view];
+                        view_n1_y = rcd.EdgePolys_n0_y[seg_view];
+                        view_n0_x = rcd.EdgePolys_n1_x[seg_view];
+                        view_n0_y = rcd.EdgePolys_n1_y[seg_view];
+                    }
+
+                    // Check if the two segments overlap in 1D
+                    if (!(echo_f1 >= view_f0 && view_f1 >= echo_f0))
+                    {
+                        continue;
+                    }
+
+                    calc_v_width = view_f1 - view_f0;
+                    calc_e_width = echo_f1 - echo_f0;
+
+                    if (echo_f0 >= view_f0)
+                    {
+                        res_f0 = echo_f0;
+                        calc_v_f0 = (echo_f0 - view_f0) / calc_v_width;
+                        calc_e_f0 = 0.0;
+                    }
+                    else
+                    {
+                        res_f0 = view_f0;
+                        calc_v_f0 = 0.0;
+                        calc_e_f0 = (view_f0 - echo_f0) / calc_e_width;
+                    }
+
+                    if (echo_f1 <= view_f1)
+                    {
+                        res_f1 = echo_f1;
+                        calc_v_f1 = 1.0 - ((view_f1 - echo_f1) / calc_v_width);
+                        calc_e_f1 = 1.0;
+                    }
+                    else
+                    {
+                        res_f1 = view_f1;
+                        calc_v_f1 = 1.0;
+                        calc_e_f1 = 1.0 - ((echo_f1 - view_f1) / calc_e_width);
+                    }
+
+                    calc_s_width = echo_s1 - echo_s0;
+                    res_s0 = echo_s0 + (calc_e_f0 * calc_s_width);
+                    res_s1 = echo_s0 + (calc_e_f1 * calc_s_width);
+
+                    res_n0_x = (calc_v_f0 * view_n1_x) + ((1.0 - calc_v_f0) * view_n0_x);
+                    res_n0_y = (calc_v_f0 * view_n1_y) + ((1.0 - calc_v_f0) * view_n0_y);
+
+                    calc_l = Math.Sqrt((res_n0_x * res_n0_x) + (res_n0_y * res_n0_y));
+                    res_n0_x /= calc_l;
+                    res_n0_y /= calc_l;
+
+                    res_n1_x = (calc_v_f1 * view_n1_x) + ((1.0 - calc_v_f1) * view_n0_x);
+                    res_n1_y = (calc_v_f1 * view_n1_y) + ((1.0 - calc_v_f1) * view_n0_y);
+
+                    calc_l = Math.Sqrt((res_n1_x * res_n1_x) + (res_n1_y * res_n1_y));
+                    res_n1_x /= calc_l;
+                    res_n1_y /= calc_l;
+
+                    var verts = Map.Polys[poly].Verts;
+                    p0_x = verts[edge0].X + (res_f0 * (verts[edge1].X - verts[edge0].X));
+                    p0_y = verts[edge0].Y + (res_f0 * (verts[edge1].Y - verts[edge0].Y));
+                    p1_x = verts[edge0].X + (res_f1 * (verts[edge1].X - verts[edge0].X));
+                    p1_y = verts[edge0].Y + (res_f1 * (verts[edge1].Y - verts[edge0].Y));
+
+                    // Store em up (Float32Array stores; s1/e1 use the double p0/p1, not the stored float)
+                    var n = NumFilteredWallSegments;
+                    FilteredWallSeg_s0_x[n] = (float)p0_x;
+                    FilteredWallSeg_s0_y[n] = (float)p0_y;
+                    FilteredWallSeg_s1_x[n] = (float)(p0_x + (res_n0_x * WallRenderHeight));
+                    FilteredWallSeg_s1_y[n] = (float)(p0_y + (res_n0_y * WallRenderHeight));
+                    FilteredWallSeg_e0_x[n] = (float)p1_x;
+                    FilteredWallSeg_e0_y[n] = (float)p1_y;
+                    FilteredWallSeg_e1_x[n] = (float)(p1_x + (res_n1_x * WallRenderHeight));
+                    FilteredWallSeg_e1_y[n] = (float)(p1_y + (res_n1_y * WallRenderHeight));
+                    FilteredWallSeg_s_f[n] = (float)res_s0;
+                    FilteredWallSeg_e_f[n] = (float)res_s1;
+                    NumFilteredWallSegments++;
+                }
+            }
+        }
+    }
 
     // ek_core.js:369-416 doTestStuff. The JS `if(!this.ttimer) this.ttimer = 0` is TTimer starting at 0. The
     // commented-out random echo block (ek_core.js:382-415) stays out: there is no RNG.
@@ -178,6 +393,30 @@ public sealed class EkCore
     {
     }
 
-    // ek_core.js updateDebug (only when debug): later ticket.
-    private void UpdateDebug() { }
+    // ek_core.js:326-366 updateDebug, full-wall branch: in the original this runs only because debug = true (core.js:31,
+    // Q11), and these slabs are the whole visible picture, so the port runs it every frame with no debug flag.
+    // doFullWall and wall_edge_skewed are both true, so the non-full-wall branch (ek_core.js:268-324) is dead and not
+    // ported. Each filtered segment gives two triangles at depth 0.8; colours are passed per vertex as a, r, g, b.
+    private void UpdateDebug()
+    {
+        for (var s = 0; s < NumFilteredWallSegments; s++)
+        {
+            double sf = FilteredWallSeg_s_f[s];
+            double ef = FilteredWallSeg_e_f[s];
+            DrawList.AddWallTri(FilteredWallSeg_s0_x[s], FilteredWallSeg_s0_y[s],
+                                FilteredWallSeg_s1_x[s], FilteredWallSeg_s1_y[s],
+                                FilteredWallSeg_e1_x[s], FilteredWallSeg_e1_y[s],
+                                DepthWallTri,
+                                sf, sf, sf, sf,
+                                ef, ef, ef, ef,
+                                ef, ef, ef, ef);
+            DrawList.AddWallTri(FilteredWallSeg_s0_x[s], FilteredWallSeg_s0_y[s],
+                                FilteredWallSeg_e1_x[s], FilteredWallSeg_e1_y[s],
+                                FilteredWallSeg_e0_x[s], FilteredWallSeg_e0_y[s],
+                                DepthWallTri,
+                                sf, sf, sf, sf,
+                                ef, ef, ef, ef,
+                                sf, sf, sf, sf);
+        }
+    }
 }

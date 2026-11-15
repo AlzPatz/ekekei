@@ -23,9 +23,37 @@ public struct LevelTriangle
 }
 
 /// <summary>
+/// One wall-slab triangle draw request, mirroring <c>drawDebugTriWorldRequest</c>
+/// (<c>legacy/altplayground.xyz/js/engine/drawrequest.js:76-96</c>). The vertices and colours come from the ek_core.js
+/// <c>filteredWallSeg_*</c> Float32Arrays; positions are stored as <c>float</c>, depth and colours as <c>double</c>.
+/// </summary>
+public struct WallTri
+{
+    public float V0X;
+    public float V0Y;
+    public float V1X;
+    public float V1Y;
+    public float V2X;
+    public float V2Y;
+    public double Depth;
+    public double R0;
+    public double G0;
+    public double B0;
+    public double A0;
+    public double R1;
+    public double G1;
+    public double B1;
+    public double A1;
+    public double R2;
+    public double G2;
+    public double B2;
+    public double A2;
+}
+
+/// <summary>
 /// A frame's draw requests as plain structs and arrays, for the render code to consume. It stands in for the JS
-/// <c>graphics.requestDraw_LevelTriangle</c> queue and the echo two-tri buffer (<c>requestDraw_EchoFloorTwoTris</c>);
-/// no Yak2D types are used here.
+/// <c>graphics.requestDraw_LevelTriangle</c> queue, the echo two-tri buffer (<c>requestDraw_EchoFloorTwoTris</c>) and
+/// the wall-slab triangle queue (<c>requestDraw_DebugTriWorld</c>); no Yak2D types are used here.
 /// </summary>
 public sealed class DrawList
 {
@@ -125,9 +153,54 @@ public sealed class DrawList
         }
     }
 
+    /// <summary>e_graphics.js:145 <c>max_num_drawRequestsDebugTriWorld</c>.</summary>
+    public const int MaxWallTris = 2048;
+
+    /// <summary>The wall-slab triangles (<c>drawRequests_DebugTriWorld</c>), in request order.</summary>
+    public readonly List<WallTri> WallTris = [];
+
+    // e_graphics.js:1809-1817 requestDraw_DebugTriWorld(v0_x, v0_y, v1_x, v1_y, v2_x, v2_y, depth,
+    //     c0_a, c0_r, c0_g, c0_b, c1_a, c1_r, c1_g, c1_b, c2_a, c2_r, c2_g, c2_b): per vertex a, r, g, b.
+    public void AddWallTri(float v0X, float v0Y, float v1X, float v1Y, float v2X, float v2Y, double depth,
+                           double c0A, double c0R, double c0G, double c0B,
+                           double c1A, double c1R, double c1G, double c1B,
+                           double c2A, double c2R, double c2G, double c2B)
+    {
+        if (WallTris.Count >= MaxWallTris)
+        {
+            Console.WriteLine("WARNING...MAXING OUT NUMBER OF DEBUG WORLD TRIANGLE DRAW REQUESTS...TRIANGLES SKIPPED");
+            return;
+        }
+
+        WallTris.Add(new WallTri
+        {
+            V0X = v0X,
+            V0Y = v0Y,
+            V1X = v1X,
+            V1Y = v1Y,
+            V2X = v2X,
+            V2Y = v2Y,
+            Depth = depth,
+            A0 = c0A,
+            R0 = c0R,
+            G0 = c0G,
+            B0 = c0B,
+            A1 = c1A,
+            R1 = c1R,
+            G1 = c1G,
+            B1 = c1B,
+            A2 = c2A,
+            R2 = c2R,
+            G2 = c2G,
+            B2 = c2B,
+        });
+    }
+
     public void Clear()
     {
         LevelTriangles.Clear();
         NumEchoTwoTris = 0;
+        // e_graphics.js:1295-1296: num_drawRequests_DebugTriWorld = 0, drawRequests_DebugTriWorld = [].
+        WallTris.Clear();
     }
 }

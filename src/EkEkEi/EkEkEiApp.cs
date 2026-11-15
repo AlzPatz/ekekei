@@ -1,0 +1,440 @@
+using System.Numerics;
+using System.Text.Json;
+using Yak2D;
+using EkEkEi.Engine;
+using EkEkEi.Graphics;
+using EkEkEi.Scenes;
+using EkEkEi.Tools;
+// The port's own types, named explicitly so a same-named yak2d type could never make them ambiguous.
+using BitmapFont = EkEkEi.Graphics.BitmapFont;
+using HeldKeys = EkEkEi.Engine.HeldKeys;
+using TextRenderer = EkEkEi.Graphics.TextRenderer;
+
+namespace EkEkEi;
+
+/// <summary>
+/// The yak2d application shell, cut down from runny's RunnyApp: a resizable window titled "EkEkEi", the logic step at
+/// a fixed 1/60 s (<see cref="GameLoop"/>, <see cref="StepTime.Fixed"/>), three screens (clicktoplay → splash → main,
+/// <see cref="CreateScenes"/>), the scene's draw requests into one draw stage rendered into the 800×800 offscreen
+/// target <c>outRT</c> (cleared black), and <see cref="Present"/>: frame capture reads outRT first, then outRT is
+/// scaled "sharp bilinear" into a centred square of the window with black bars (<see cref="WindowLayout"/>).
+/// Input is the mouse plus W/A/S/D held (<see cref="SampleInput"/>). A released Esc quits (<see cref="EscapeGuard"/>).
+/// Tab cycles the scenes only with EKEKEI_DEBUG=1. No audio, no fullscreen keys. With frame capture on
+/// (EKEKEI_SHOT_DIR) the step loop runs at most one fixed step per rendered frame (<see cref="FrameCapture.Lockstep"/>).
+/// In a check run (<see cref="WindowSettings.CheckMode"/>) the window stays 800×800; otherwise at start it grows to the
+/// largest whole multiple of 800×800 that fits the monitor's usable area. Nothing is remembered between runs.
+/// </summary>
+public sealed class EkEkEiApp : IApplication
+{
+    // Asset locations, relative to the current directory (Program.cs sets it to AppContext.BaseDirectory). The csproj
+    // links exactly these files under assets/ (AssetOutputTests).
+    public const string TextureFolderRoot = "assets";
+    public const string FontFolder = "assets/fonts";
+
+    // Texture names under TextureFolderRoot, without extension (yak2d's File asset naming, as runny's TextureTable).
+    public const string NoiseTexture = "textures/system/noise";
+    public const string ShockTexture = "textures/system/shock";
+    public const string FontPageTexture = "fonts/minstrel_28_0";
+
+    // Files read directly, relative to AppContext.BaseDirectory.
+    public const string FontFile = "assets/fonts/minstrel_28.fnt";
+
+    /// <summary>The level: the game loads test_03.ekl under the name "test_01" (<c>e_game.js:47</c>, <c>map.js:26</c>).</summary>
+    public const string LevelFile = "assets/data/test_03.ekl";
+
+    public const string WindowTitle = "EkEkEi";
+
+    // The window isn't auto-cleared: it is cleared to black so the letterbox bars are black; outRT is cleared black
+    // too, which is the whole picture of the splash and main screens.
+    private static readonly Colour Black = new(0f, 0f, 0f, 1f);
+
+    private readonly DebugSettings _debug = DebugSettings.FromEnvironment();
+    private readonly WindowSettings _window = WindowSettings.FromEnvironment();
+    // GameLoop.Tick counts completed fixed steps; tick N is the state after N steps (= reference tick N).
+    private readonly CaptureSettings _captureSettings = CaptureSettings.FromEnvironment();
+    private readonly FrameCapture _capture;
+    private readonly EscapeGuard _escapeGuard = new();
+
+    private SceneManager _scenes = null!;
+    private GameLoop _loop = null!;
+    private JsonDocument? _level;
+    // The last tick drawn by Rendering; in lockstep no step runs while the loop is ahead of it.
+    private volatile int _renderedTick;
+
+    private IDrawStage _stage = null!;
+    private ICamera2D _camera = null!;
+    private TextRenderer? _text;
+    private ITexture _noise = null!;
+    private ITexture _shock = null!;
+    // outRT (800x800, Point sampler) is copied nearest-pixel into _prescaled (800N x 800N, Linear sampler), and
+    // _prescaled is copied bilinear into the centred square _letterbox viewport of the window: "sharp bilinear". The
+    // sampler used by a Copy is the source's.
+    private IRenderTarget _outRT = null!;
+    private IRenderTarget _prescaled = null!;
+    private IViewport _letterbox = null!;
+    private WindowLayout _layout = WindowLayout.Fit((int)CoordinateHelper.Width, (int)CoordinateHelper.Height);
+    // Set when the swapchain is re-created (or resources are made), so PreDrawing rebuilds the viewport.
+    private bool _layoutStale;
+    // The default size is applied once; a repeated CreateResources must not undo a size the user has chosen since.
+    private bool _defaultSizeApplied;
+
+    public EkEkEiApp()
+    {
+        _capture = new FrameCapture(_captureSettings);
+    }
+
+    /// <summary>The level JSON (after <see cref="OnStartup"/>).</summary>
+    public JsonDocument? Level => _level;
+
+    /// <summary>noise.png (after <see cref="CreateResources"/>), for the later render tickets.</summary>
+    public ITexture NoiseTextureHandle => _noise;
+
+    /// <summary>shock.png (after <see cref="CreateResources"/>), for the later render tickets.</summary>
+    public ITexture ShockTextureHandle => _shock;
+
+    public StartupConfig Configure() => CreateStartupConfig(_captureSettings);
+
+    // Static so StartupConfigTests can check it without a window.
+    public static StartupConfig CreateStartupConfig(CaptureSettings capture) => new()
+    {
+        // Do not remove the update-period settings below. With them left at their C# defaults, yak2d calls Update
+        // with timeSinceLastUpdateSeconds = 0 every time, FixedStepClock.Advance(0) returns 0 steps and nothing runs.
+        // A fixed 1/60 s period gives dt = 1/60 per Update, exactly one step. EkEkEi always runs the fixed step.
+        UpdatePeriodType = UpdatePeriod.Fixed,
+        FixedOrSmallestUpdateTimeStepInSeconds = 1f / 60f,
+        ProcessFractionalUpdatesBeforeDraw = false,
+        RequireAtleastOneUpdatePerDraw = false,
+        // Vsync off while capturing: lockstep ties each step to a presented frame, and GNOME throttles the present of
+        // a hidden or occluded window to 1 Hz, so a vsynced capture crawls at 1 step/s.
+        SyncToVerticalBlank = !capture.Enabled,
+        FpsCalculationUpdatePeriod = 1f,
+        WindowTitle = WindowTitle,
+        WindowWidth = (int)CoordinateHelper.Width,
+        WindowHeight = (int)CoordinateHelper.Height,
+        // The start size stays 800x800; CreateResources grows it to the default size outside check runs.
+        WindowIsResizable = true,
+        TextureFolderRootName = TextureFolderRoot,
+        FontFolder = FontFolder,
+    };
+
+    /// <summary>
+    /// The three screens in Tab order, clicktoplay first (current at start): clicktoplay → splash on a left release,
+    /// splash → main after 61 updates.
+    /// </summary>
+    public static IReadOnlyList<IScene> CreateScenes(StepTime? time = null)
+    {
+        var main = new MainScene();
+        var splash = new SplashScene(main, time);
+        var click = new ClickToPlayScene(splash);
+        return [click, splash, main];
+    }
+
+    /// <summary>The level file under <paramref name="baseDirectory"/>, parsed as JSON (<c>map.js:26</c>, JSON.parse).</summary>
+    public static JsonDocument LoadLevel(string baseDirectory) =>
+        JsonDocument.Parse(File.ReadAllText(Path.Combine(baseDirectory, LevelFile.Replace('/', Path.DirectorySeparatorChar))));
+
+    public void OnStartup()
+    {
+        var time = StepTime.Fixed;
+        _scenes = new SceneManager(CreateScenes(time));
+        var input = new StepInput(AutoclickSettings.FromEnvironment().Ticks, InputScriptSettings.FromEnvironment().Events);
+        // While a listed tick awaits its read-back no step runs, so tick_N.png is the state after step N. In capture
+        // runs (lockstep) no step runs either while the last completed step has not been rendered.
+        _loop = new GameLoop(
+            _scenes, input, _capture.OnTick,
+            () => _capture.AwaitingRender || (_capture.Lockstep && _renderedTick < _loop.Tick),
+            time);
+        _level = LoadLevel(AppContext.BaseDirectory);
+    }
+
+    /// <summary>
+    /// One update's input: the mouse button fields come from yak2d's per-update flags (<see cref="StepInput"/> latches
+    /// the edges between steps); the real mouse is mapped from window pixels to game pixels through the letterbox, and a
+    /// pointer in a black bar is "not over the window"; <see cref="FrameInput.Keys"/> are W/A/S/D held now.
+    /// </summary>
+    public static FrameInput SampleInput(IInput input, WindowLayout layout)
+    {
+        var (game, inside) = layout.WindowToGame(input.MousePosition);
+        return new FrameInput(
+            LeftPressed: input.WasMousePressedThisFrame(MouseButton.Left),
+            LeftReleased: input.WasMouseReleasedThisFrame(MouseButton.Left),
+            LeftHeld: input.IsMouseCurrentlyPressed(MouseButton.Left),
+            RightPressed: input.WasMousePressedThisFrame(MouseButton.Right),
+            RightReleased: input.WasMouseReleasedThisFrame(MouseButton.Right),
+            RightHeld: input.IsMouseCurrentlyPressed(MouseButton.Right),
+            MousePosition: game,
+            MouseOverWindow: input.IsMouseOverWindow && inside,
+            Keys: HeldKeysNow(input));
+    }
+
+    /// <summary>W/A/S/D currently down (ek_core.js:55-73 reads keyCodes 87, 65, 83, 68 every main frame).</summary>
+    public static HeldKeys HeldKeysNow(IInput input)
+    {
+        var keys = HeldKeys.None;
+        if (input.IsKeyCurrentlyPressed(KeyCode.W))
+        {
+            keys |= HeldKeys.W;
+        }
+
+        if (input.IsKeyCurrentlyPressed(KeyCode.A))
+        {
+            keys |= HeldKeys.A;
+        }
+
+        if (input.IsKeyCurrentlyPressed(KeyCode.S))
+        {
+            keys |= HeldKeys.S;
+        }
+
+        if (input.IsKeyCurrentlyPressed(KeyCode.D))
+        {
+            keys |= HeldKeys.D;
+        }
+
+        return keys;
+    }
+
+    public bool CreateResources(IServices services)
+    {
+        var surfaces = services.Surfaces;
+        // noise.png and shock.png are MAG NEAREST / MIN LINEAR in the original (e_graphics.js:790-795, :800-805). Yak2D
+        // 1.3.0's point-mag / linear-min sampler crashes surface creation (spikes/YakFit/FIT.md item 10), so Point.
+        // Loaded for the later render tickets; nothing samples them yet.
+        _noise = surfaces.LoadTexture(NoiseTexture, AssetSourceEnum.File, ImageFormat.PNG, SamplerType.Point, false);
+        _shock = surfaces.LoadTexture(ShockTexture, AssetSourceEnum.File, ImageFormat.PNG, SamplerType.Point, false);
+        // The minstrel_28 page, drawn as textured quads by TextRenderer from the parsed .fnt.
+        var fontPage = surfaces.LoadTexture(FontPageTexture, AssetSourceEnum.File, ImageFormat.PNG, SamplerType.Linear, false);
+        var font = BitmapFont.Load(
+            ClickToPlayScene.FontName, ClickToPlayScene.FontSize,
+            Path.Combine(AppContext.BaseDirectory, FontFile.Replace('/', Path.DirectorySeparatorChar)));
+        _text = new TextRenderer(font, fontPage);
+
+        _stage = services.Stages.CreateDrawStage(true, BlendState.Alpha);
+        // Virtual resolution 800x800, zoom 1, focus at the origin: yak2d screen space is the 800x800 picture.
+        _camera = services.Cameras.CreateCamera2D((uint)CoordinateHelper.Width, (uint)CoordinateHelper.Height, 1f);
+        services.Cameras.SetCamera2DFocusAndZoom(_camera, Vector2.Zero, 1f);
+        _outRT = surfaces.CreateRenderTarget(
+            (uint)CoordinateHelper.Width, (uint)CoordinateHelper.Height, false, SamplerType.Point, 1);
+        _prescaled = surfaces.CreateRenderTarget(
+            (uint)_layout.IntermediateWidth, (uint)_layout.IntermediateHeight, false, SamplerType.Linear, 1);
+        _letterbox = services.Stages.CreateViewport((uint)_layout.X, (uint)_layout.Y, (uint)_layout.W, (uint)_layout.H);
+        _capture.CreateResources(services);
+        _layoutStale = true;
+
+        // Default size: the largest whole multiple of 800x800 that fits the monitor's usable area, once, never in a
+        // check run. If the monitor can't be queried the window stays 800x800. Nothing is written to disk.
+        if (!_window.CheckMode && !_defaultSizeApplied)
+        {
+            _defaultSizeApplied = true;
+            SetMinimumWindowSize();
+            var display = services.Display;
+            var bounds = UsableBoundsForWindow(
+                display.WindowPositionX,
+                display.WindowPositionY,
+                (int)display.WindowResolutionWidth,
+                (int)display.WindowResolutionHeight);
+            if (bounds is { } b)
+            {
+                var n = WindowLayout.DefaultScale(b.W, b.H);
+                var w = (int)CoordinateHelper.Width * n;
+                var h = (int)CoordinateHelper.Height * n;
+                display.SetWindowResolution((uint)w, (uint)h);
+                // Under Wayland the compositor may ignore the position.
+                display.WindowPositionX = b.X + ((b.W - w) / 2);
+                display.WindowPositionY = b.Y + ((b.H - h) / 2);
+            }
+        }
+
+        if (!_scenes.Started)
+        {
+            _scenes.Start();
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Sets the SDL window's minimum size to <see cref="WindowLayout.MinWindowWidth"/>×<see cref="WindowLayout.MinWindowHeight"/>
+    /// (400×400) in SDL window units (yak2d has no window-size API). SDL numbers windows from 1 and this app has one, so
+    /// the first non-null window for ids 1..8 is used. Any failure is silent: the game then runs without a minimum.
+    /// </summary>
+    private static unsafe void SetMinimumWindowSize()
+    {
+        try
+        {
+            var sdl = global::Silk.NET.SDL.SdlProvider.SDL.Value;
+            for (uint id = 1; id <= 8; id++)
+            {
+                var window = sdl.GetWindowFromID(id);
+                if (window != null)
+                {
+                    sdl.SetWindowMinimumSize(window, WindowLayout.MinWindowWidth, WindowLayout.MinWindowHeight);
+                    return;
+                }
+            }
+        }
+        catch
+        {
+            // Silent by design: no minimum size.
+        }
+    }
+
+    /// <summary>
+    /// The usable area of the monitor holding the window's centre, else display 0, from SDL (yak2d has no monitor API),
+    /// clamped to that monitor's bounds by <see cref="WindowLayout.ClampToDisplay"/>. Any failure gives null.
+    /// </summary>
+    private static (int X, int Y, int W, int H)? UsableBoundsForWindow(int windowX, int windowY, int windowW, int windowH)
+    {
+        try
+        {
+            var sdl = global::Silk.NET.SDL.SdlProvider.SDL.Value;
+            var count = sdl.GetNumVideoDisplays();
+            if (count < 1)
+            {
+                return null;
+            }
+
+            var cx = windowX + (windowW / 2);
+            var cy = windowY + (windowH / 2);
+            var chosen = 0;
+            for (var i = 0; i < count; i++)
+            {
+                var rect = default(global::Silk.NET.Maths.Rectangle<int>);
+                if (sdl.GetDisplayBounds(i, ref rect) == 0
+                    && cx >= rect.Origin.X && cx < rect.Origin.X + rect.Size.X
+                    && cy >= rect.Origin.Y && cy < rect.Origin.Y + rect.Size.Y)
+                {
+                    chosen = i;
+                    break;
+                }
+            }
+
+            var usable = default(global::Silk.NET.Maths.Rectangle<int>);
+            if (sdl.GetDisplayUsableBounds(chosen, ref usable) != 0)
+            {
+                return null;
+            }
+
+            var bounds = default(global::Silk.NET.Maths.Rectangle<int>);
+            if (sdl.GetDisplayBounds(chosen, ref bounds) != 0)
+            {
+                return null;
+            }
+
+            return WindowLayout.ClampToDisplay(
+                (usable.Origin.X, usable.Origin.Y, usable.Size.X, usable.Size.Y),
+                (bounds.Origin.X, bounds.Origin.Y, bounds.Size.X, bounds.Size.Y));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public void ProcessMessage(FrameworkMessage msg, IServices services)
+    {
+        // yak2d resizes the swapchain itself after a resize; rebuild the letterbox for it.
+        if (msg == FrameworkMessage.SwapChainFramebufferReCreated)
+        {
+            _layoutStale = true;
+        }
+    }
+
+    public bool Update(IServices services, float timeSinceLastUpdateSeconds)
+    {
+        var input = services.Input;
+
+        // Whole fixed steps; see GameLoop.
+        _loop.Frame(timeSinceLastUpdateSeconds, SampleInput(input, _layout));
+
+        // Debug: cycle scenes (EKEKEI_DEBUG=1 only).
+        if (_debug.Enabled && input.WasKeyReleasedThisFrame(KeyCode.Tab))
+        {
+            _scenes.Cycle();
+        }
+
+        // Esc quits on its release (decision: "Esc quits"). False ends the yak2d loop.
+        if (_escapeGuard.RequestsQuit(
+                input.WasKeyPressedThisFrame(KeyCode.Escape), input.WasKeyReleasedThisFrame(KeyCode.Escape)))
+        {
+            return false;
+        }
+
+        // Also false once the last capture is written and EKEKEI_SHOT_EXIT=1.
+        return !_capture.ExitRequested;
+    }
+
+    public void PreDrawing(IServices services, float timeSinceLastDrawSeconds, float timeSinceLastUpdateSeconds)
+    {
+        // Refit the letterbox when the window size changed or the swapchain was re-created; the prescale target is
+        // rebuilt only when its whole-number multiple N changes. The camera and outRT stay 800x800.
+        var w = (int)services.Display.WindowResolutionWidth;
+        var h = (int)services.Display.WindowResolutionHeight;
+        if (_layoutStale || w != _layout.WindowWidth || h != _layout.WindowHeight)
+        {
+            var next = WindowLayout.Fit(w, h);
+            services.Stages.DestroyViewport(_letterbox);
+            _letterbox = services.Stages.CreateViewport((uint)next.X, (uint)next.Y, (uint)next.W, (uint)next.H);
+            if (next.N != _layout.N)
+            {
+                services.Surfaces.DestroySurface(_prescaled);
+                _prescaled = services.Surfaces.CreateRenderTarget(
+                    (uint)next.IntermediateWidth, (uint)next.IntermediateHeight, false, SamplerType.Linear, 1);
+            }
+
+            _layout = next;
+            _layoutStale = false;
+        }
+    }
+
+    public void Drawing(
+        IDrawing drawing,
+        IFps fps,
+        IInput input,
+        ICoordinateTransforms transforms,
+        float timeSinceLastDrawSeconds,
+        float timeSinceLastUpdateSeconds)
+    {
+        // The current scene draws into the stage every frame (clicktoplay: its one line; splash and main: nothing).
+        _scenes.Current.Draw(new SceneDrawContext(drawing, _stage, _text));
+    }
+
+    public void Rendering(IRenderQueue queue, IRenderTarget windowRenderTarget)
+    {
+        // This frame shows the state after the loop's current tick.
+        _renderedTick = _loop.Tick;
+        queue.ClearColour(_outRT, Black);
+        queue.ClearDepth(_outRT);
+        queue.Draw(_stage, _camera, _outRT);
+        Present(queue, _capture, _outRT, _prescaled, _letterbox, windowRenderTarget);
+    }
+
+    /// <summary>
+    /// The end of every frame, as runny's: capture reads the 800×800 <paramref name="outRT"/> first, before any window
+    /// copy, so shots are 800×800 whatever the window size; then the window is cleared black (the bars), outRT is copied
+    /// nearest-pixel into <paramref name="prescaled"/> (outRT's Point sampler: 800N×800N), and prescaled is copied
+    /// bilinear (its Linear sampler) into the centred square <paramref name="letterbox"/> viewport of the window. Static
+    /// so the capture wiring can be tested with fakes (CaptureWiringTests).
+    /// </summary>
+    public static void Present(
+        IRenderQueue queue,
+        FrameCapture capture,
+        IRenderTarget outRT,
+        IRenderTarget prescaled,
+        IViewport letterbox,
+        IRenderTarget window)
+    {
+        capture.Rendering(queue, outRT);
+        queue.ClearColour(window, Black);
+        queue.Copy(outRT, prescaled);
+        queue.SetViewport(letterbox);
+        queue.Copy(prescaled, window);
+        queue.RemoveViewport();
+    }
+
+    public void Shutdown()
+    {
+        _level?.Dispose();
+        _level = null;
+    }
+}

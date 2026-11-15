@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>EkEkEi</RootNamespace>
+  </PropertyGroup>
+
+  <!-- Silent port: no audio package (decisions e46ed1a9, 14895ecd). Silk.NET.SDL is for the window minimum size and
+       the monitor's usable area (yak2d has no API for either). -->
+  <ItemGroup>
+    <PackageReference Include="Yak2D" Version="1.3.0" />
+    <PackageReference Include="Silk.NET.SDL" Version="2.23.0" />
+  </ItemGroup>
+
+  <!-- The tests call StepTime.Set/SetFrame (internal). -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="EkEkEi.Tests" />
+  </ItemGroup>
+
+  <!--
+    Assets are linked from the legacy site folder into the build output, never copied into the repo. Exactly these
+    five files, listed one by one (no globs, so nothing else and no file with a space in its name can slip in);
+    AssetOutputTests checks the output assets folder holds exactly them. Texture names are relative to the yak2d
+    texture root "assets" (EkEkEiApp.TextureFolderRoot), so the font page is linked once, under assets/fonts/.
+  -->
+  <ItemGroup>
+    <None Include="..\..\legacy\altplayground.xyz\assets\textures\system\noise.png" Link="assets\textures\system\noise.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\legacy\altplayground.xyz\assets\textures\system\shock.png" Link="assets\textures\system\shock.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\legacy\altplayground.xyz\assets\data\test_03.ekl" Link="assets\data\test_03.ekl" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\legacy\altplayground.xyz\assets\fonts\minstrel_28.fnt" Link="assets\fonts\minstrel_28.fnt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\legacy\altplayground.xyz\assets\fonts\minstrel_28_0.png" Link="assets\fonts\minstrel_28_0.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

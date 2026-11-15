@@ -3,4 +3,10 @@
     <Project Path="spikes/YakFit/YakFit.csproj" />
     <Project Path="spikes/YakFit.Tests/YakFit.Tests.csproj" />
   </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/EkEkEi/EkEkEi.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/EkEkEi.Tests/EkEkEi.Tests.csproj" />
+  </Folder>
 </Solution>

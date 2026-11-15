@@ -2,12 +2,14 @@ using System.Numerics;
 using System.Text.Json;
 using Yak2D;
 using EkEkEi.Engine;
+using EkEkEi.Game;
 using EkEkEi.Graphics;
 using EkEkEi.Scenes;
 using EkEkEi.Tools;
 // The port's own types, named explicitly so a same-named yak2d type could never make them ambiguous.
 using BitmapFont = EkEkEi.Graphics.BitmapFont;
 using HeldKeys = EkEkEi.Engine.HeldKeys;
+using LevelMap = EkEkEi.Geometry.LevelMap;
 using TextRenderer = EkEkEi.Graphics.TextRenderer;
 
 namespace EkEkEi;
@@ -119,11 +121,12 @@ public sealed class EkEkEiApp : IApplication
 
     /// <summary>
     /// The three screens in Tab order, clicktoplay first (current at start): clicktoplay → splash on a left release,
-    /// splash → main after 61 updates.
+    /// splash → main after 61 updates. <paramref name="coreFactory"/> makes main's <see cref="EkCore"/> on each Enter
+    /// (none: main runs no game logic).
     /// </summary>
-    public static IReadOnlyList<IScene> CreateScenes(StepTime? time = null)
+    public static IReadOnlyList<IScene> CreateScenes(StepTime? time = null, Func<EkCore>? coreFactory = null)
     {
-        var main = new MainScene();
+        var main = new MainScene(coreFactory);
         var splash = new SplashScene(main, time);
         var click = new ClickToPlayScene(splash);
         return [click, splash, main];
@@ -136,7 +139,10 @@ public sealed class EkEkEiApp : IApplication
     public void OnStartup()
     {
         var time = StepTime.Fixed;
-        _scenes = new SceneManager(CreateScenes(time));
+        // The level is loaded first: main's core (ekCore.initialise at the switch to main) builds its map from it.
+        JsonDocument level = LoadLevel(AppContext.BaseDirectory);
+        _level = level;
+        _scenes = new SceneManager(CreateScenes(time, () => new EkCore(LevelMap.Load(level.RootElement))));
         var input = new StepInput(AutoclickSettings.FromEnvironment().Ticks, InputScriptSettings.FromEnvironment().Events);
         // While a listed tick awaits its read-back no step runs, so tick_N.png is the state after step N. In capture
         // runs (lockstep) no step runs either while the last completed step has not been rendered.
@@ -144,7 +150,6 @@ public sealed class EkEkEiApp : IApplication
             _scenes, input, _capture.OnTick,
             () => _capture.AwaitingRender || (_capture.Lockstep && _renderedTick < _loop.Tick),
             time);
-        _level = LoadLevel(AppContext.BaseDirectory);
     }
 
     /// <summary>

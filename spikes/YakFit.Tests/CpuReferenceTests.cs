@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Numerics;
 using Yak2D;
 
@@ -76,6 +78,79 @@ public class CpuReferenceTests
 
         AssertClose(green, nearer.Image[16, 16]);
         AssertClose(red, further.Image[16, 16]);
+    }
+
+    [Fact]
+    public void QuantisedDepthTie_LaterTriangleNearerInFloatButEqualInUNorm16_IsDropped()
+    {
+        // Red at depth 0.250004, then green at 0.25: green is nearer in float, so a float LESS would draw it. Stored as
+        // R16_UNorm both are round(z·65535) = 16384 (16384.01 and 16383.75, neither near a .5 midpoint), so they tie,
+        // the tie fails LESS and red stays, as on the GPU.
+        var red = new Vector4(1f, 0f, 0f, 1f);
+        var green = new Vector4(0f, 1f, 0f, 1f);
+        var m = CpuReference.OrthoCameraMatrix(16f, 16f, Vector2.Zero);
+        var redZ = CpuReference.ToWindow(m, 0f, 0f, -0.250004f, 32, 32).Z;
+        var greenZ = CpuReference.ToWindow(m, 0f, 0f, -0.25f, 32, 32).Z;
+        Assert.True(greenZ < redZ, $"green {greenZ} must be nearer than red {redZ} in float");
+        Assert.Equal((ushort)16384, CpuReference.QuantizeDepth16(redZ));
+        Assert.Equal((ushort)16384, CpuReference.QuantizeDepth16(greenZ));
+
+        var result = CpuReference.RenderWorldTriangles(
+            new[] { CoveringTriangle(red, 0.250004f), CoveringTriangle(green, 0.25f) }, 32, 32, m, OpaqueBlack);
+
+        Assert.All(result.Image.Pixels, p => AssertClose(red, p));
+    }
+
+    [Fact]
+    public void MidpointDepth_DifferentlyShapedTrianglesAtHalf_KeepTheFirstAtEveryOverlappingCarePixel()
+    {
+        // Depth 0.5 is 32767.5 in 16-bit steps, a rounding midpoint. Two opaque triangles of different shape (so their
+        // barycentrics differ at every pixel) both cover the whole 128×128 view at depth 0.5. Interpolated exactly, every
+        // fragment of both stores the same value, so the first (red) keeps every pixel. A per-pixel ulp in the depth
+        // sum can round some pixels to 32767 and others to 32768, and let green win at some.
+        var red = new Vector4(1f, 0f, 0f, 1f);
+        var green = new Vector4(0f, 1f, 0f, 1f);
+        const int size = 128;
+        var m = CpuReference.OrthoCameraMatrix(size / 2f, size / 2f, Vector2.Zero);
+        var first = new WorldTriangle(
+            new WorldVertex(-500.5f, -400.25f, red),
+            new WorldVertex(450.75f, -420.5f, red),
+            new WorldVertex(20.125f, 600.375f, red),
+            0.5f);
+        var second = new WorldTriangle(
+            new WorldVertex(-801.2f, -602.8f, green),
+            new WorldVertex(723.6f, -680.8f, green),
+            new WorldVertex(42.4f, 841.6f, green),
+            0.5f);
+
+        var result = CpuReference.RenderWorldTriangles(new[] { first, second }, size, size, m, OpaqueBlack);
+
+        // Both triangles' edges lie far outside the view, so every pixel is covered by both and is a care pixel.
+        var carePixels = Enumerable.Range(0, size * size).Where(i => result.Care[i]).ToArray();
+        Assert.Equal(size * size, carePixels.Length);
+        Assert.All(carePixels, i => AssertClose(red, result.Image.Pixels[i]));
+    }
+
+    [Fact]
+    public void InterpolateDepth_IsExactForEqualVertexDepths_AndPlanarOtherwise()
+    {
+        foreach (var z in new[] { 0.5f, 0.25f, 0.7f, 0.3141593f })
+        {
+            var s0 = new Vector3(10.3f, 20.7f, z);
+            var s1 = new Vector3(500.1f, 30.2f, z);
+            var s2 = new Vector3(200.6f, 400.9f, z);
+            for (var b1 = 0f; b1 <= 1f; b1 += 0.0173f)
+            {
+                for (var b2 = 0f; b1 + b2 <= 1f; b2 += 0.0191f)
+                {
+                    Assert.Equal(z, CpuReference.InterpolateDepth(s0, s1, s2, b1, b2));
+                }
+            }
+        }
+
+        // Unequal depths: the plane through (0.2, 0.6, 0.4) at b = (0.25, 0.25, 0.5) is 0.2·0.25 + 0.6·0.25 + 0.4·0.5.
+        var depth = CpuReference.InterpolateDepth(new Vector3(0f, 0f, 0.2f), new Vector3(1f, 0f, 0.6f), new Vector3(0f, 1f, 0.4f), 0.25f, 0.5f);
+        Assert.Equal(0.4f, depth, Eps);
     }
 
     [Fact]
@@ -317,20 +392,130 @@ public class CpuReferenceTests
         Assert.False(CpuReference.Compare(expected, RgbaImage.Filled(2, 1, expected.Pixels[0])).Pass);
     }
 
+    [Fact]
+    public void Compare_CountsMismatchedPixels_AndLeavesDontCarePixelsOut()
+    {
+        var expected = RgbaImage.Filled(2, 2, new Vector4(100f, 100f, 100f, 255f) / 255f);
+        var actual = RgbaImage.Filled(2, 2, expected.Pixels[0]);
+        actual.Pixels[0] = new Vector4(102f, 100f, 100f, 255f) / 255f; // 2 steps: mismatched
+        actual.Pixels[1] = new Vector4(101f, 99f, 100f, 254f) / 255f;  // 1 step: within tolerance
+        actual.Pixels[2] = new Vector4(100f, 100f, 100f, 250f) / 255f; // 5 steps in alpha: mismatched unless don't-care
+        var care = new[] { true, true, false, true };
+
+        var all = CpuReference.Compare(expected, actual);
+        Assert.Equal(2, all.Mismatched);
+        Assert.Equal(4, all.Compared);
+        Assert.Equal(new[] { true, false, true, false }, CpuReference.MismatchMask(expected, actual, null));
+
+        var cared = CpuReference.Compare(expected, actual, care);
+        Assert.Equal(1, cared.Mismatched);
+        Assert.Equal(3, cared.Compared);
+        Assert.Equal(1, cared.Skipped);
+        Assert.False(cared.Pass);
+        Assert.Equal(new[] { true, false, false, false }, CpuReference.MismatchMask(expected, actual, care));
+
+        Assert.Equal(0, CpuReference.Compare(expected, RgbaImage.Filled(2, 2, expected.Pixels[0])).Mismatched);
+    }
+
+    // ---- PNG (--dump-diff)
+
+    [Fact]
+    public void Crc32_MatchesTheStandardCheckValue()
+    {
+        // CRC-32/ISO-HDLC check value of "123456789".
+        Assert.Equal(0xCBF43926u, PngWriter.Crc32(System.Text.Encoding.ASCII.GetBytes("123456789")));
+    }
+
+    [Fact]
+    public void Png_HasSignatureIhdrIdatIend_AndTheIdatInflatesToFilterZeroScanlinesOfTheInput()
+    {
+        const int w = 3;
+        const int h = 2;
+        var bytes = new byte[w * h * 4];
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            bytes[i] = (byte)((i * 37) + 11);
+        }
+
+        var png = PngWriter.Encode(RgbaImage.FromRgbaBytes(w, h, bytes));
+
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png[..8]);
+
+        // Walk the chunks, checking every CRC (over type + data).
+        var chunks = new List<(string Type, byte[] Data)>();
+        var o = 8;
+        while (o < png.Length)
+        {
+            var length = (int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(o, 4));
+            var type = System.Text.Encoding.ASCII.GetString(png, o + 4, 4);
+            var data = png.AsSpan(o + 8, length).ToArray();
+            var crc = BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(o + 8 + length, 4));
+            Assert.Equal(PngWriter.Crc32(png.AsSpan(o + 4, 4 + length)), crc);
+            chunks.Add((type, data));
+            o += 12 + length;
+        }
+
+        Assert.Equal(png.Length, o);
+        Assert.Equal(new[] { "IHDR", "IDAT", "IEND" }, chunks.Select(c => c.Type).ToArray());
+
+        var ihdr = chunks[0].Data;
+        Assert.Equal(13, ihdr.Length);
+        Assert.Equal((uint)w, BinaryPrimitives.ReadUInt32BigEndian(ihdr.AsSpan(0, 4)));
+        Assert.Equal((uint)h, BinaryPrimitives.ReadUInt32BigEndian(ihdr.AsSpan(4, 4)));
+        Assert.Equal(new byte[] { 8, 6, 0, 0, 0 }, ihdr[8..]); // 8-bit, RGBA, deflate, filter 0, no interlace
+
+        // The file ends with the empty IEND chunk and its fixed CRC AE 42 60 82.
+        Assert.Equal(new byte[] { 0, 0, 0, 0, (byte)'I', (byte)'E', (byte)'N', (byte)'D', 0xAE, 0x42, 0x60, 0x82 }, png[^12..]);
+
+        using var inflated = new MemoryStream();
+        using (var zlib = new ZLibStream(new MemoryStream(chunks[1].Data), CompressionMode.Decompress))
+        {
+            zlib.CopyTo(inflated);
+        }
+
+        var raw = inflated.ToArray();
+        Assert.Equal(h * (1 + (w * 4)), raw.Length);
+        for (var y = 0; y < h; y++)
+        {
+            var row = y * (1 + (w * 4));
+            Assert.Equal((byte)0, raw[row]);
+            Assert.Equal(bytes.AsSpan(y * w * 4, w * 4).ToArray(), raw.AsSpan(row + 1, w * 4).ToArray());
+        }
+    }
+
     // ---- command line
 
     [Fact]
     public void Arguments_MapGlAndVulkan_AndRejectAnythingElse()
     {
-        Assert.True(FitArguments.TryParse(new[] { "--backend", "gl" }, out var gl, out _));
+        Assert.True(FitArguments.TryParse(new[] { "--backend", "gl" }, out var gl, out var noDir, out _));
         Assert.Equal(GraphicsApi.OpenGL, gl);
-        Assert.True(FitArguments.TryParse(new[] { "--backend", "vulkan" }, out var vulkan, out _));
+        Assert.Null(noDir);
+        Assert.True(FitArguments.TryParse(new[] { "--backend", "vulkan" }, out var vulkan, out _, out _));
         Assert.Equal(GraphicsApi.Vulkan, vulkan);
 
-        Assert.False(FitArguments.TryParse(Array.Empty<string>(), out _, out _));
-        Assert.False(FitArguments.TryParse(new[] { "--backend", "d3d" }, out _, out var error));
+        Assert.False(FitArguments.TryParse(Array.Empty<string>(), out _, out _, out _));
+        Assert.False(FitArguments.TryParse(new[] { "--backend", "d3d" }, out _, out _, out var error));
         Assert.Contains("d3d", error);
-        Assert.False(FitArguments.TryParse(new[] { "--backend" }, out _, out _));
+        Assert.False(FitArguments.TryParse(new[] { "--backend" }, out _, out _, out _));
+        Assert.False(FitArguments.TryParse(new[] { "--backend", "gl", "--extra" }, out _, out _, out _));
+    }
+
+    [Fact]
+    public void Arguments_AcceptDumpDiffInEitherOrder_AndRejectItWithoutADirectory()
+    {
+        Assert.True(FitArguments.TryParse(new[] { "--backend", "gl", "--dump-diff", "out/diffs" }, out var gl, out var dir1, out _));
+        Assert.Equal(GraphicsApi.OpenGL, gl);
+        Assert.Equal("out/diffs", dir1);
+        Assert.True(FitArguments.TryParse(new[] { "--dump-diff", "d", "--backend", "vulkan" }, out var vulkan, out var dir2, out _));
+        Assert.Equal(GraphicsApi.Vulkan, vulkan);
+        Assert.Equal("d", dir2);
+
+        Assert.False(FitArguments.TryParse(new[] { "--backend", "gl", "--dump-diff" }, out _, out _, out var missing));
+        Assert.Contains("--dump-diff", missing);
+        Assert.False(FitArguments.TryParse(new[] { "--dump-diff", "--backend", "gl" }, out _, out _, out _));
+        Assert.False(FitArguments.TryParse(new[] { "--dump-diff", "d" }, out _, out _, out _)); // no backend
+        Assert.False(FitArguments.TryParse(new[] { "--backend", "gl", "--dump-diff", "a", "--dump-diff", "b" }, out _, out _, out _));
     }
 
     // ---------------------------------------------------------------------------------------------------------------

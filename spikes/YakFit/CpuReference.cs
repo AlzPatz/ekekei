@@ -90,7 +90,10 @@ public readonly record struct ShockQuad(ShockVertex TopLeft, ShockVertex TopRigh
 /// <param name="WorstIndex">The pixel holding <paramref name="MaxError"/> (-1 when nothing was compared).</param>
 /// <param name="Compared">Pixels compared.</param>
 /// <param name="Skipped">Pixels left out because the reference marks them ambiguous (an edge or texel boundary).</param>
-public readonly record struct CompareResult(bool Pass, float MaxError, int WorstIndex, int Compared, int Skipped);
+/// <param name="Mismatched">
+/// Compared pixels with any channel beyond <see cref="CpuReference.WithinTolerance"/>; skipped pixels never count.
+/// </param>
+public readonly record struct CompareResult(bool Pass, float MaxError, int WorstIndex, int Compared, int Skipped, int Mismatched);
 
 /// <summary>A rasterised reference and the pixels it is sure of.</summary>
 public sealed record RasterResult(RgbaImage Image, bool[] Care);
@@ -312,7 +315,8 @@ public static class CpuReference
 
     /// <summary>
     /// A vertex through the GL pipeline: clip = m · (x, y, z, 1), then window x/y in top-down pixels (NDC +y is the
-    /// top row of a readback) and window depth (ndc.z + 1) / 2 with glDepthRange(0, 1).
+    /// top row of a readback) and window depth (ndc.z + 1) / 2 with glDepthRange(0, 1). Vulkan reaches the same window
+    /// depth through the vertex shader's clip z remap (z + w)·0.5 (WorldTriVeldridStage.cs:49).
     /// </summary>
     public static Vector3 ToWindow(float[] m, float x, float y, float z, int width, int height)
     {
@@ -321,15 +325,43 @@ public static class CpuReference
         return new Vector3((ndc.X + 1f) * 0.5f * width, (1f - ndc.Y) * 0.5f * height, (ndc.Z + 1f) * 0.5f);
     }
 
-    /// <summary>A 0..1 depth as the DEPTH_COMPONENT16 / R16_UNorm buffer stores it.</summary>
+    /// <summary>
+    /// A 0..1 window depth as the DEPTH_COMPONENT16 / R16_UNorm buffer stores it: round(z·65535) (UNorm16). Two depths
+    /// that store the same 16-bit value tie, and a tie fails LESS, so the first fragment drawn stays even when the later
+    /// one is nearer in float.
+    /// </summary>
     public static ushort QuantizeDepth16(float depth) => (ushort)MathF.Round(Math.Clamp(depth, 0f, 1f) * 65535f);
+
+    /// <summary>
+    /// A fragment's window depth in plane form, z = s0.z + b1·(s1.z − s0.z) + b2·(s2.z − s0.z), from the window
+    /// positions of the triangle's vertices and the barycentric weights of s1 and s2. When the three vertex depths are
+    /// equal both differences are exactly 0, so every fragment gets exactly s0.z, as a GPU's interpolation of a constant
+    /// depth does. The sum form b0·z0 + b1·z1 + b2·z2 with float weights does not: its rounding error moves z by an ulp,
+    /// and at z = 0.5 (32767.5 in 16-bit steps, a rounding midpoint) that alone flips the stored value between 32767
+    /// and 32768 from pixel to pixel.
+    /// </summary>
+    public static float InterpolateDepth(Vector3 s0, Vector3 s1, Vector3 s2, float b1, float b2) =>
+        s0.Z + (b1 * (s1.Z - s0.Z)) + (b2 * (s2.Z - s0.Z));
 
     /// <summary>
     /// render_LevelGeometry / render_EchoMap / render_Debug state on a cleared target: each triangle's vertices go
     /// through levelGeometry.vert:11 (z = −depth) and <paramref name="m"/>, pixel centres inside the triangle take the
     /// interpolated colour, depth test LESS (the WebGL default, never changed) with depth writes, WebGL blending
-    /// (<see cref="WebGlBlend"/>) and 8-bit storage, in draw order. A later triangle at the same depth fails LESS, so
-    /// the first one drawn keeps the overlap.
+    /// (<see cref="WebGlBlend"/>) and 8-bit storage, in draw order.
+    /// <para>
+    /// Depth is modelled as the GPU stores it. The target's depth attachment is R16_UNorm, like the original's
+    /// DEPTH_COMPONENT16 (e_graphics.js:870-1005). The window depth is (clip z / w + 1) / 2 on GL with
+    /// glDepthRange(0, 1); on Vulkan (zero-to-one clip depth) WorldTriVeldridStage's vertex shader remaps clip z to
+    /// (z + w)·0.5 (WorldTriVeldridStage.cs:49), which gives the same value. Each fragment's depth is interpolated in
+    /// plane form (<see cref="InterpolateDepth"/>, exact for equal vertex depths) and stored as
+    /// <see cref="QuantizeDepth16"/> = round(z·65535) before the LESS test. So a later triangle at the same depth, or
+    /// one nearer by less than a 16-bit step, fails LESS and the first one drawn keeps the overlap.
+    /// </para>
+    /// <para>
+    /// Rasterisation: coverage is sampled at pixel centres (x + 0.5, y + 0.5) (<see cref="RasterTriangle"/>). Its edge
+    /// test is inclusive rather than the GPU's top-left rule, but every centre within <see cref="EdgeAmbiguityPx"/> of
+    /// an edge is don't-care, so the fill rule cannot decide a compared pixel.
+    /// </para>
     /// </summary>
     public static WorldTriangleResult RenderWorldTriangles(
         IReadOnlyList<WorldTriangle> triangles, int width, int height, float[] m, Vector4 clear)
@@ -353,10 +385,10 @@ public static class CpuReference
             RasterTriangle(s0, s1, s2, width, height, care, (index, b0, b1, b2) =>
             {
                 covered[index] = true;
-                var z = QuantizeDepth16((b0 * s0.Z) + (b1 * s1.Z) + (b2 * s2.Z));
+                var z = QuantizeDepth16(InterpolateDepth(s0, s1, s2, b1, b2));
                 if (z >= depth[index])
                 {
-                    return; // depthFunc LESS: equal or further fails
+                    return; // depthFunc LESS on the stored 16-bit values: equal (a tie) or further fails
                 }
 
                 depth[index] = z;
@@ -573,19 +605,21 @@ public static class CpuReference
 
     /// <summary>
     /// Compares a readback with its reference over the pixels <paramref name="care"/> marks (all when null), all four
-    /// channels. Pass means every channel is within <see cref="Tolerance"/>.
+    /// channels. Pass means every channel is within <see cref="Tolerance"/>. <see cref="CompareResult.Mismatched"/>
+    /// counts the compared pixels that are not (the same rule as <see cref="MismatchMask"/>).
     /// </summary>
     public static CompareResult Compare(RgbaImage expected, RgbaImage actual, bool[]? care = null)
     {
         if (expected.Width != actual.Width || expected.Height != actual.Height)
         {
-            return new CompareResult(false, 1f, -1, 0, 0);
+            return new CompareResult(false, 1f, -1, 0, 0, 0);
         }
 
         var max = 0f;
         var worst = -1;
         var compared = 0;
         var skipped = 0;
+        var mismatched = 0;
         for (var i = 0; i < expected.Pixels.Length; i++)
         {
             if (care is not null && !care[i])
@@ -595,11 +629,10 @@ public static class CpuReference
             }
 
             compared++;
-            var d = Vector4.Abs(expected.Pixels[i] - actual.Pixels[i]);
-            var e = MathF.Max(MathF.Max(d.X, d.Y), MathF.Max(d.Z, d.W));
-            if (float.IsNaN(e))
+            var e = PixelError(expected.Pixels[i], actual.Pixels[i]);
+            if (!WithinTolerance(e))
             {
-                e = 1f;
+                mismatched++;
             }
 
             if (worst < 0 || e > max)
@@ -609,7 +642,36 @@ public static class CpuReference
             }
         }
 
-        return new CompareResult(compared > 0 && WithinTolerance(max), max, worst, compared, skipped);
+        return new CompareResult(compared > 0 && WithinTolerance(max), max, worst, compared, skipped, mismatched);
+    }
+
+    /// <summary>
+    /// Per pixel: true where the pixel is compared (<paramref name="care"/> null or true) and some channel is beyond
+    /// <see cref="WithinTolerance"/>; false elsewhere, including every don't-care pixel. The same rule as
+    /// <see cref="CompareResult.Mismatched"/>.
+    /// </summary>
+    public static bool[] MismatchMask(RgbaImage expected, RgbaImage actual, bool[]? care)
+    {
+        if (expected.Width != actual.Width || expected.Height != actual.Height)
+        {
+            throw new ArgumentException($"{actual.Width}x{actual.Height} cannot be compared with {expected.Width}x{expected.Height}");
+        }
+
+        var mask = new bool[expected.Pixels.Length];
+        for (var i = 0; i < mask.Length; i++)
+        {
+            mask[i] = (care is null || care[i]) && !WithinTolerance(PixelError(expected.Pixels[i], actual.Pixels[i]));
+        }
+
+        return mask;
+    }
+
+    // The largest per-channel absolute difference of two pixels; NaN counts as the largest possible error.
+    private static float PixelError(Vector4 expected, Vector4 actual)
+    {
+        var d = Vector4.Abs(expected - actual);
+        var e = MathF.Max(MathF.Max(d.X, d.Y), MathF.Max(d.Z, d.W));
+        return float.IsNaN(e) ? 1f : e;
     }
 
     /// <summary>A per-channel error the acceptance tolerance (±1/255) allows.</summary>

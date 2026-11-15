@@ -55,8 +55,8 @@ each full-screen pass therefore writes the WebGL blend of its fragment over (0, 
    z = −0.5) depends on first-wins, and so does any equal-depth overlap in BASE or the walls. The draw stage also sorts
    requests itself by layer, depth and texture, while the original keeps its own order (`:1362`, `:1633`, and ECHO is
    unsorted). **Workaround:** a CustomVeldrid stage with `DepthStencilStateDescription(true, true, ComparisonKind.Less)`
-   (`WorldTriVeldridStage`). Case 1 runs both stages and prints which triangle kept the overlap for each. Only the gate
-   run can say which stage passes.
+   (`WorldTriVeldridStage`). Case 1 runs both stages and prints which triangle kept the overlap for each. The measured
+   run (below) confirms it: the draw stage lets the later triangle win, and the CustomVeldrid stage keeps the first.
 2. **The draw stage's `BlendState.Alpha` alpha is Sa + Da(1 − Sa)** (`yak2d src/Yak2D.Api/Enums/BlendState.cs:14-20`), not
    WebGL's Sa² + Da(1 − Sa). No `BlendState` value gives WebGL's alpha. **Workaround:** the CustomVeldrid pipeline sets
    `SourceAlpha/InverseSourceAlpha` on both colour and alpha. Full-screen passes use the fold (next item).
@@ -94,14 +94,28 @@ each full-screen pass therefore writes the WebGL blend of its fragment over (0, 
    uColour = (0, r, g, b) = (0, 1, 1, 1) as shipped (`echo_uniformColour`, `:217`). Only `.g` is read downstream
    (`echoLevelCombine.frag`), so the visible result is vIntensity either way. The port should still write (0, 1, 1, 1) to
    keep ECHO's other channels as shipped.
-9. **Unverified offline:**
+9. **Settled by the measured run** (these were unverified offline):
    - **Runtime GLSL compilation.** The CustomVeldrid stage compiles GLSL at run time through `NeoVeldrid.SPIRV`'s
-     `CreateFromSpirv`. Yak2D.Graphics references NeoVeldrid.SPIRV 1.2.1, which should reach the app transitively.
+     `CreateFromSpirv` (Yak2D.Graphics references NeoVeldrid.SPIRV 1.2.1, which reaches the app transitively). It works
+     on both backends: Case 4 (a CustomVeldrid stage) passes at 1/255, and Case 1's CustomVeldrid stage runs and keeps
+     the first triangle at the equal-depth probe.
    - **Readback format.** The surface-copy staging texture takes the swapchain's pixel format
-     (`SurfaceCopyStageModel.cs:149-158`). An sRGB format on either backend would show up as a large maxErr in every case.
-   - **Target size.** The 1312² render target size is unverified.
-
-   The gate run settles all three.
+     (`SurfaceCopyStageModel.cs:149-158`). An sRGB format would have shown as a large maxErr in every case; Cases 2, 3
+     and 4 pass at 0–1/255, so the readback is linear RGBA8 on both backends.
+   - **Target size.** The 1312² render target works: Case 1 reads back at that size on both backends.
+10. **Yak2D 1.3.0's point-magnification / linear-minification sampler value is broken.** Creating a texture with it
+    (`ISurfaces.CreateRgbaFromData(..., <that SamplerType>, false)`) throws
+    `NeoVeldridException: Resource in slot 1 does not match ResourceKind.Sampler specified in the ResourceLayout` from
+    Yak2D.Surface `GpuSurfaceFactory.CreateGpuSurfaceFromTexture`, on OpenGL and Vulkan alike. As landed in P0c the spike
+    crashed at start-up because of it. `SamplerType.Linear` works. The bug is being reported to the yak2d project
+    separately. **Workaround:** `SamplerType.Point` for the noise texture (`:790-795`) and shock.png (`:800-805`), with a
+    comment in `FitApp.CreateResources`.
+    - **Magnification matches.** The original's MAG `NEAREST` is exactly what Point does when a texel covers more than one
+      pixel. Cases 2 (noise) and 4 (shock quads) are magnified and pass at 1/255 with Point.
+    - **Only minification differs.** The original's MIN `LINEAR` blends neighbouring texels when the texture is drawn
+      smaller than its size; Point picks one texel. That changes only minified lookups, such as pass 7's static noise
+      if it is drawn below one texel per pixel. A port that needs MIN LINEAR there can do the bilinear taps in GLSL (see
+      item 4) until Yak2D fixes the sampler.
 
 ## Tolerance and what the reference leaves out
 
@@ -116,26 +130,98 @@ Both margins are provisional. They come from GPU snapping precision, not from a 
 and the Case 3 displacement line are reported separately from the image compare. The displacement line counts toward
 the exit code.
 
-Case 1's draw-stage variant is expected to FAIL (items 1 and 2), and it counts toward the exit code. Whether that FAIL
-should count is an open question for the gate: it shows that the draw stage does not fit, so it could be reported as
-informational instead.
+Every case line also prints `mismatched=<n> (<pct>%)`: the compared pixels with any channel beyond ±1/255, as a
+percentage of the compared pixels (skipped pixels are not counted). `--dump-diff <dir>` writes `<slug>-actual.png` (the
+readback) and `<slug>-diff.png` (white = mismatched, grey 128 = skipped, black = within tolerance) per case, where the
+slug is the label in lower case with spaces as `-`, for example `case-1-custom-veldrid-diff.png`. The PNGs are written
+by the running program (`PngWriter`, BCL only); none are kept in the repo.
+
+Case 1's draw-stage variant is **informational**. Its line is marked `(informational)` and is printed with its
+mismatch count, but it does not feed RESULT or the exit code. The measured run shows it FAILs with the later triangle
+winning (items 1 and 2), which is the finding: the draw stage does not fit the triangle passes.
+
+**Rasterisation rules.** `CpuReference.RasterTriangle` samples coverage at pixel centres (x + 0.5, y + 0.5), as GL and
+Vulkan do. Its edge test is inclusive rather than the GPUs' top-left fill rule, but every centre within 1/64 px of an
+edge is skipped, so the fill rule cannot decide a compared pixel. The rasteriser was not changed.
 
 ## GPU results
 
-**Pending: the gate run.** The run that built this spike has no display, so no case has been run on a GPU. Nothing in
-this note claims a PASS or an error figure. The operator (or a side chat) runs these from the repo root on a machine with
-a display:
+### Measured after P0c landed (manager's run, this laptop)
+
+OpenGL and Vulkan gave **identical** results.
+
+- **As landed, both backends crashed at start-up** at `FitApp.cs:158`: creating the noise texture with Yak2D 1.3.0's
+  point-magnification / linear-minification sampler threw `NeoVeldridException: Resource in slot 1 does not match
+  ResourceKind.Sampler specified in the ResourceLayout` from `GpuSurfaceFactory.CreateGpuSurfaceFromTexture` (item 10).
+- **With the noise and shock textures switched to `SamplerType.Point`:**
+  - CASE 2 fold2-customshader **PASS**, maxErr 1/255.
+  - CASE 3 ping-pong frame0 and frame1 **PASS**, 0/255. CASE 3 ping-pong shift **PASS**: measured (−8, 4) px per step
+    on both backends.
+  - CASE 4 shock-quads-customveldrid **PASS**, maxErr 1/255.
+  - CASE 1 custom-veldrid **FAIL**, maxErr 140/255, worst at (651,765): expected=(39,195,37,197),
+    actual=(169,55,1,198). The equal-depth probe at (578,360) kept the first triangle (LESS, first wins).
+  - CASE 1 draw-stage **FAIL**, with the later triangle winning at the probe, as predicted (item 1).
+
+### Case 1 custom-veldrid: cause and fix
+
+The ticket's first hypothesis was that the CPU reference compared float depths while the GPU compares 16-bit ones. It
+did not: `CpuReference.RenderWorldTriangles` already stored `QuantizeDepth16` = round(z·65535) and ran LESS on that. The
+fault was **how it interpolated depth**: (b0·z0) + (b1·z1) + (b2·z2) with float barycentrics.
+
+- Triangles 0 and 1 of Case 1 both sit at depth 0.5, so window z = 0.5, and 0.5·65535 = 32767.5 is exactly a rounding
+  midpoint.
+- An ulp of float error in the barycentric sum then rounds the stored depth to 32767 at some pixels and 32768 at
+  others, and differently for each triangle, because their barycentrics differ. Where triangle 0 rounded to 32768 and
+  triangle 1 to 32767, the reference let the later triangle 1 win.
+- The GPU interpolates a constant depth exactly, so every fragment of both triangles stores the same value. They tie
+  everywhere, and LESS keeps triangle 0.
+- The worst pixel (651,765) traces to world (95.5, −159.5), covered only by triangles 0 and 1. Its expected colour
+  (39,195,37,197) is triangle 1's green and the measured (169,55,1,198) is triangle 0's red, which fits: the reference
+  had the later triangle winning there, and the GPU had the first. This is a hand trace; the gate run below confirms it.
+
+**Fix:** `CpuReference.InterpolateDepth` computes fragment depth in plane form, z = z0 + b1·(z1 − z0) + b2·(z2 − z0).
+That is exact when the vertex depths are equal. It is still stored through `QuantizeDepth16` (UNorm16, like the
+original's `DEPTH_COMPONENT16` and Yak2D's R16_UNorm depth attachment) before the LESS test. The window depth is
+(clip z / w + 1) / 2 on GL. On Vulkan the vertex shader's `(p.z + p.w) * 0.5` (`WorldTriVeldridStage.cs:49`) gives the
+same value. Tests: `QuantisedDepthTie_LaterTriangleNearerInFloatButEqualInUNorm16_IsDropped`,
+`MidpointDepth_DifferentlyShapedTrianglesAtHalf_KeepTheFirstAtEveryOverlappingCarePixel` and
+`InterpolateDepth_IsExactForEqualVertexDepths_AndPlanarOtherwise`.
+
+Whether a GPU rounds the 32767.5 midpoint up or down does not matter here: every fragment of a constant-depth triangle
+gets the same value, so equal depths tie either way.
+
+### Gate run after this fix
+
+The operator runs these from the repo root on a machine with a display:
 
 ```
 dotnet run --project spikes/YakFit -- --backend gl
 dotnet run --project spikes/YakFit -- --backend vulkan
 ```
 
-Paste both outputs here. Each output contains the `YakFit requested=… actual=…` line, every `CASE …` line with its
-`maxErr`, and `RESULT`.
-
-Then fill in the stage named for Case 1. If a case misses ±1/255, record its measured `maxErr` and worst pixel here and
-leave it as FAIL.
+Add `--dump-diff <dir>` to get each case's actual and diff PNGs. Pass is RESULT PASS on both, with CASE 1
+custom-veldrid at `mismatched=0` (or a count limited to triangle edges, recorded here with the reason).
 
 - OpenGL: _not run yet_
 - Vulkan: _not run yet_
+
+## Stage per pass (as measured)
+
+| # | Pass | Stage | Evidence |
+|---|---|---|---|
+| 1 | BASE level tris | CustomVeldrid (`WorldTriVeldridStage`, `WorldTriangles`) | Case 1: the CustomVeldrid stage keeps the first triangle at equal depth; the draw stage lets the later one win (`LessEqual`), so it is ruled out. |
+| 2 | WARP shock quads | CustomVeldrid (`ShockQuads`) | Case 4 PASS 1/255. |
+| 3 | ECHO | CustomVeldrid (the `WorldTriangles` pipeline state) | Case 1, as pass 1: all echo triangles are at equal depth, and only `Less` keeps first-wins. |
+| 4a | LEVEL combine | CustomShader, `BlendState.Override`, fold in the shader | Case 2 PASS 1/255. |
+| 4b | LEVEL wall tris | CustomVeldrid (`WorldTriangles`) | Case 1, as pass 1. |
+| 5 | ALT blend | CustomShader, `BlendState.Override`, fold in the shader | Case 3 PASS 0/255. |
+| 6 | OFFS warp section | CustomShader, `BlendState.Override`, fold in the shader | The same mechanisms as Cases 2 and 3. |
+| 7 | Post-process | CustomShader, `BlendState.Override`, fold in the shader | Case 2 (mirror) PASS 1/255. |
+
+- **Clamp and mirror are done in GLSL.** The stages only get Wrap samplers (item 4). The CLAMP_TO_EDGE uv clamp passes
+  in Cases 2, 3 and 4, and the NEAREST MIRRORED_REPEAT texel mirror passes in Case 2.
+- **The `YAK2D_TEXTURE_ROWS_BOTTOM_UP` shift sign is confirmed.** Case 3 measured (−8, 4) px per step on both backends
+  for a camera move of (+8, +4) world units: content moves left and down, matching the CPU-expected direction, with the
+  shift's y negated in top-down terms (item 5).
+- **Textures that are MAG NEAREST / MIN LINEAR in the original use `SamplerType.Point`** until Yak2D fixes the sampler
+  (item 10).

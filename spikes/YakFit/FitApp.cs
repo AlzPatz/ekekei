@@ -4,23 +4,68 @@ using Yak2D;
 
 namespace YakFit;
 
-/// <summary>The command line: exactly <c>--backend gl</c> or <c>--backend vulkan</c>.</summary>
+/// <summary>
+/// The command line: <c>--backend gl|vulkan</c> (required) and an optional <c>--dump-diff &lt;dir&gt;</c>, in either order.
+/// </summary>
 public static class FitArguments
 {
-    public const string Usage = "usage: YakFit --backend gl|vulkan";
+    public const string Usage = "usage: YakFit --backend gl|vulkan [--dump-diff <dir>]";
 
-    public static bool TryParse(string[] args, out GraphicsApi api, out string error)
+    /// <summary>
+    /// Parses the command line. <paramref name="dumpDiffDir"/> is the <c>--dump-diff</c> directory, or null when the
+    /// option is not given.
+    /// </summary>
+    public static bool TryParse(string[] args, out GraphicsApi api, out string? dumpDiffDir, out string error)
     {
         api = GraphicsApi.SystemDefault;
+        dumpDiffDir = null;
         error = string.Empty;
-        if (args.Length != 2 || args[0] != "--backend")
+        string? backend = null;
+
+        for (var i = 0; i < args.Length; i++)
         {
-            error = "expected exactly: --backend gl|vulkan";
-            return false;
+            var option = args[i];
+            if (option != "--backend" && option != "--dump-diff")
+            {
+                error = $"unknown argument '{option}' (expected --backend gl|vulkan [--dump-diff <dir>])";
+                return false;
+            }
+
+            if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal) || args[i + 1].Length == 0)
+            {
+                error = option == "--backend" ? "--backend needs a value: gl or vulkan" : "--dump-diff needs a directory";
+                return false;
+            }
+
+            var value = args[++i];
+            if (option == "--backend")
+            {
+                if (backend is not null)
+                {
+                    error = "--backend given more than once";
+                    return false;
+                }
+
+                backend = value;
+            }
+            else
+            {
+                if (dumpDiffDir is not null)
+                {
+                    error = "--dump-diff given more than once";
+                    return false;
+                }
+
+                dumpDiffDir = value;
+            }
         }
 
-        switch (args[1])
+        switch (backend)
         {
+            case null:
+                error = "expected: --backend gl|vulkan [--dump-diff <dir>]";
+                dumpDiffDir = null;
+                return false;
             case "gl":
                 api = GraphicsApi.OpenGL;
                 return true;
@@ -28,7 +73,8 @@ public static class FitArguments
                 api = GraphicsApi.Vulkan;
                 return true;
             default:
-                error = $"unknown backend '{args[1]}' (gl or vulkan)";
+                error = $"unknown backend '{backend}' (gl or vulkan)";
+                dumpDiffDir = null;
                 return false;
         }
     }
@@ -48,7 +94,11 @@ public struct ShaderParams
 /// <summary>
 /// The fit spike. On one frame a few frames in it queues the four cases into offscreen targets, reads every target
 /// back with CreateSurfaceCopyDataStage, compares each against <see cref="CpuReference"/>, prints one line per case
-/// and quits. <see cref="ExitCode"/> is 0 only when the requested backend ran and every case passed.
+/// (worst pixel plus the count and percentage of mismatched pixels) and quits. <see cref="ExitCode"/> is 0 only when the
+/// requested backend ran and every counted case passed. The CASE 1 draw-stage line is informational: it is printed but
+/// never feeds RESULT or the exit code (the gate run showed the Yak2D draw stage's LessEqual lets the later triangle
+/// win, so it does not fit the triangle passes). With a <c>--dump-diff</c> directory, each case's readback and diff
+/// mask are written there as PNGs (<see cref="PngWriter"/>).
 /// </summary>
 public sealed class FitApp : IApplication
 {
@@ -83,6 +133,7 @@ public sealed class FitApp : IApplication
     };
 
     private readonly GraphicsApi _requested;
+    private readonly string? _dumpDiffDir;
     private readonly object _gate = new();
     private readonly Dictionary<string, RgbaImage> _readbacks = new();
     private readonly Dictionary<string, ISurfaceCopyStage> _copies = new();
@@ -114,12 +165,18 @@ public sealed class FitApp : IApplication
     private ICustomShaderStage _fold2 = null!;
     private ICustomShaderStage _pingPong = null!;
 
-    public FitApp(GraphicsApi requested)
+    /// <param name="requested">The backend to run on.</param>
+    /// <param name="dumpDiffDir">Where to write each case's actual and diff PNGs; null writes nothing.</param>
+    public FitApp(GraphicsApi requested, string? dumpDiffDir = null)
     {
         _requested = requested;
+        _dumpDiffDir = dumpDiffDir;
     }
 
-    /// <summary>0 when every case passed on the requested backend; 1 otherwise (including a run that never finished).</summary>
+    /// <summary>
+    /// 0 when every counted case passed on the requested backend; 1 otherwise (including a run that never finished).
+    /// The informational CASE 1 draw-stage line does not count.
+    /// </summary>
     public int ExitCode { get; private set; } = 1;
 
     public StartupConfig Configure()
@@ -154,12 +211,18 @@ public sealed class FitApp : IApplication
         _case4Target = surfaces.CreateRenderTarget(FitScenes.WarpSize, FitScenes.WarpSize, false, SamplerType.Linear, 1);
 
         // Procedural textures, row 0 = top, handed to CreateRgbaFromData with no row flip: 1.3.0 mirrors them on GL.
+        // Noise and shock.png are MAG NEAREST / MIN LINEAR in the original (e_graphics.js:790-795, :800-805). Yak2D 1.3.0's
+        // point-magnification / linear-minification sampler value is broken: CreateRgbaFromData with it throws
+        // "NeoVeldridException: Resource in slot 1 does not match ResourceKind.Sampler specified in the ResourceLayout"
+        // from GpuSurfaceFactory.CreateGpuSurfaceFromTexture on both OpenGL and Vulkan (measured after P0c). Workaround:
+        // SamplerType.Point, which matches MAG NEAREST exactly; only minification differs (MIN LINEAR would blend texels
+        // where Point picks one). See FIT.md, "What did not fit".
         _levelTexture = CreateTexture(surfaces, FitScenes.LevelTextureSize, CpuReference.GradientTexture(FitScenes.LevelTextureSize, FitScenes.LevelTextureSize), SamplerType.Linear);
-        _noiseTexture = CreateTexture(surfaces, FitScenes.NoiseTextureSize, CpuReference.NoiseTexture(FitScenes.NoiseTextureSize, FitScenes.NoiseTextureSize, FitScenes.NoiseSeed), SamplerType.PointMagLinearMin);
+        _noiseTexture = CreateTexture(surfaces, FitScenes.NoiseTextureSize, CpuReference.NoiseTexture(FitScenes.NoiseTextureSize, FitScenes.NoiseTextureSize, FitScenes.NoiseSeed), SamplerType.Point);
         _newWithBlock = CreateTexture(surfaces, FitScenes.AltSize, BlockBytes(withBlock: true), SamplerType.Linear);
         _newBlank = CreateTexture(surfaces, FitScenes.AltSize, BlockBytes(withBlock: false), SamplerType.Linear);
-        // shock.png: MAG NEAREST / MIN LINEAR (e_graphics.js:802-803).
-        _shockTexture = CreateTexture(surfaces, FitScenes.ShockTextureSize, CpuReference.ShockStandIn(FitScenes.ShockTextureSize), SamplerType.PointMagLinearMin);
+        // shock.png: MAG NEAREST / MIN LINEAR (e_graphics.js:802-803); Point for the Yak2D 1.3.0 sampler bug above.
+        _shockTexture = CreateTexture(surfaces, FitScenes.ShockTextureSize, CpuReference.ShockStandIn(FitScenes.ShockTextureSize), SamplerType.Point);
 
         // Case 1a: the yak2d draw stage with its closest blend state, the world camera's virtual resolution = target.
         _drawStage = stages.CreateDrawStage(true, BlendState.Alpha);
@@ -353,7 +416,8 @@ public sealed class FitApp : IApplication
 
         // Case 1.
         var world = CpuReference.RenderWorldTriangles(FitScenes.WorldTriangles, FitScenes.WorldSize, FitScenes.WorldSize, _worldMatrix, FitScenes.WorldClear);
-        pass &= Report("CASE 1 draw-stage", world.Image, rb[Case1Draw], world.Care);
+        // The draw-stage variant is informational only: printed, never &= into pass (it is known not to fit, FIT.md).
+        Report("CASE 1 draw-stage", world.Image, rb[Case1Draw], world.Care, informational: true);
         ReportOverlap("CASE 1 draw-stage", world, rb[Case1Draw]);
         pass &= Report("CASE 1 custom-veldrid", world.Image, rb[Case1Veldrid], world.Care);
         ReportOverlap("CASE 1 custom-veldrid", world, rb[Case1Veldrid]);
@@ -383,7 +447,7 @@ public sealed class FitApp : IApplication
         return pass;
     }
 
-    private static bool Report(string label, RgbaImage expected, RgbaImage actual, bool[]? care)
+    private bool Report(string label, RgbaImage expected, RgbaImage actual, bool[]? care, bool informational = false)
     {
         var r = CpuReference.Compare(expected, actual, care);
         var worst = string.Empty;
@@ -394,9 +458,47 @@ public sealed class FitApp : IApplication
             worst = $" worst=({x},{y}) expected={Format(expected.Pixels[r.WorstIndex])} actual={Format(actual.Pixels[r.WorstIndex])}";
         }
 
-        Console.WriteLine($"{label} {(r.Pass ? "PASS" : "FAIL")} maxErr={r.MaxError:F5} ({r.MaxError * 255f:F2}/255) " +
+        // Percentage of the compared pixels (don't-care pixels are neither compared nor counted).
+        var percent = r.Compared > 0 ? 100.0 * r.Mismatched / r.Compared : 0.0;
+        Console.WriteLine($"{label}{(informational ? " (informational)" : string.Empty)} {(r.Pass ? "PASS" : "FAIL")} " +
+                          $"maxErr={r.MaxError:F5} ({r.MaxError * 255f:F2}/255) mismatched={r.Mismatched} ({percent:F3}%) " +
                           $"compared={r.Compared} skipped={r.Skipped}{worst}");
+
+        if (_dumpDiffDir is not null)
+        {
+            DumpDiff(label, expected, actual, care);
+        }
+
         return r.Pass;
+    }
+
+    // --dump-diff: <slug>-actual.png (the readback) and <slug>-diff.png (white = mismatched, grey 128 = don't-care,
+    // black = within tolerance, all opaque). The slug is the label lowercased with spaces turned into '-'.
+    private void DumpDiff(string label, RgbaImage expected, RgbaImage actual, bool[]? care)
+    {
+        if (expected.Width != actual.Width || expected.Height != actual.Height)
+        {
+            Console.WriteLine($"{label} dump-diff skipped: readback {actual.Width}x{actual.Height} is not {expected.Width}x{expected.Height}");
+            return;
+        }
+
+        Directory.CreateDirectory(_dumpDiffDir!);
+        var slug = label.ToLowerInvariant().Replace(' ', '-');
+        var mismatched = CpuReference.MismatchMask(expected, actual, care);
+        var diff = new RgbaImage(expected.Width, expected.Height);
+        var white = Vector4.One;
+        var grey = new Vector4(128f / 255f, 128f / 255f, 128f / 255f, 1f);
+        var black = new Vector4(0f, 0f, 0f, 1f);
+        for (var i = 0; i < diff.Pixels.Length; i++)
+        {
+            diff.Pixels[i] = care is not null && !care[i] ? grey : mismatched[i] ? white : black;
+        }
+
+        var actualPath = Path.Combine(_dumpDiffDir!, $"{slug}-actual.png");
+        var diffPath = Path.Combine(_dumpDiffDir!, $"{slug}-diff.png");
+        PngWriter.Write(actualPath, actual);
+        PngWriter.Write(diffPath, diff);
+        Console.WriteLine($"{label} wrote {actualPath} and {diffPath}");
     }
 
     // Which triangle kept the equal-depth overlap (a pixel covered by triangles 0 and 1 only), judged on rgb only so the

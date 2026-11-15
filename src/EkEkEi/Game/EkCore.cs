@@ -7,8 +7,10 @@ namespace EkEkEi.Game;
 /// The main-screen game core, ported from <c>legacy/altplayground.xyz/js/game/ek_core.js:30-85</c>
 /// (<c>initialise</c>, <c>update</c>, <c>checkInput</c>, <c>updateCamera</c>, <c>checkForPolysInArea</c>). The camera
 /// fields stand in for <c>graphics.camera_x/_y</c> and <c>camera_last_x/_y</c> (<c>e_graphics.js:103-104</c>).
-/// <c>runRayCastScan</c> and <c>drawVisibleLevel</c> (ek_core.js:87-93) drive the <c>RayCastDriver</c>; the
-/// other later stages of <c>update</c> are empty stubs in their JS order, filled by later tickets.
+/// <c>runRayCastScan</c> and <c>drawVisibleLevel</c> (ek_core.js:87-93) drive the <c>RayCastDriver</c>;
+/// <c>echoSystem.update</c> (:42) drives the <see cref="Game.EchoSystem"/>, <c>drawCharacter</c> (:45) puts the player
+/// circle into the echo two-tri list and <c>doTestStuff</c> (:369-381) fires an echo (and the P7 shockwave hook) every
+/// 0.7 s. The other later stages of <c>update</c> are empty stubs in their JS order, filled by later tickets.
 /// </summary>
 public sealed class EkCore
 {
@@ -40,6 +42,10 @@ public sealed class EkCore
     public readonly Geo Geo;
     public readonly Player Player;
     public readonly RayCastDriver RayCastDriver;
+    public readonly EchoSystem EchoSystem;
+
+    /// <summary>ek_core.js:371-377 <c>this.ttimer</c>: the echo pulse timer (JS starts it undefined, which acts as 0).</summary>
+    public double TTimer;
 
     /// <summary>The frame's draw requests: cleared at the start of <see cref="Update"/>, so afterwards it holds that frame's.</summary>
     public readonly DrawList DrawList = new();
@@ -64,6 +70,7 @@ public sealed class EkCore
         Geo = new Geo(map.Polys);
         Player = new Player(map, Geo);
         RayCastDriver = new RayCastDriver(map, Geo);
+        EchoSystem = new EchoSystem(map, Geo, DrawList);
         CameraX = 0;
         CameraY = 0;
         CameraLastX = 0.0;
@@ -124,8 +131,11 @@ public sealed class EkCore
         Map.Tree.LocatePolysInArea(ScreenAabb);
     }
 
-    // ek_core.js:42 echoSystem.update(): later ticket.
-    private void EchoUpdate() { }
+    // ek_core.js:42 echoSystem.update(): frameTimer.seconds is the fixed 1/60 step.
+    private void EchoUpdate()
+    {
+        EchoSystem.Update(StepTime.Fixed.Seconds);
+    }
 
     // ek_core.js:87-89: the line-of-sight scan against the screen query's found polys.
     private void RunRayCastScan()
@@ -139,14 +149,34 @@ public sealed class EkCore
         RayCastDriver.SubmitLevelRenderRequests(DrawList, DrawFloor, DepthFloor, ColFloor.R, ColFloor.G, ColFloor.B, ColFloor.A);
     }
 
-    // ek_core.js:95-97: later ticket (echo map only; no visible player in the shipped look).
-    private void DrawCharacter() { }
+    // ek_core.js:95-97 → player.js:81-84 submitRenderRequests: the player circle goes into the echo two-tri list only
+    // (requestDraw_DebugCircleWorld(pos, char_radius, numDivs, col.r)); the commented-out LevelCircle stays out.
+    private void DrawCharacter()
+    {
+        DrawList.AddDebugCircleWorld(Player.Pos, Player.CharRadius, Player.NumDivs, Player.ColR);
+    }
 
     // ek_core.js:99-: later ticket.
     private void CreateSkewedWallSegments() { }
 
-    // ek_core.js doTestStuff: later ticket.
-    private void DoTestStuff() { }
+    // ek_core.js:369-416 doTestStuff. The JS `if(!this.ttimer) this.ttimer = 0` is TTimer starting at 0. The
+    // commented-out random echo block (ek_core.js:382-415) stays out: there is no RNG.
+    private void DoTestStuff()
+    {
+        TTimer += StepTime.Fixed.Seconds;
+        if (TTimer > 0.7)
+        {
+            TTimer = 0;
+            EchoSystem.TriggerEcho(Player.Pos.X, Player.Pos.Y, 1.0, 1500.0, 150.0);
+            TriggerShockWave(Player.Pos.X, Player.Pos.Y, 1.0, 2000.0, 0.7, 1.0);
+        }
+    }
+
+    // graphics.triggerShockWave(x, y, min, max, duration, intensity) (ek_core.js:379 → e_graphics.js:327): a stub
+    // hook; the shockwave is P7, which fills it.
+    private void TriggerShockWave(double x, double y, double min, double max, double duration, double intensity)
+    {
+    }
 
     // ek_core.js updateDebug (only when debug): later ticket.
     private void UpdateDebug() { }

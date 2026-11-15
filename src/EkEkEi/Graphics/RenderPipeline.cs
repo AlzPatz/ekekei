@@ -10,7 +10,7 @@ namespace EkEkEi.Graphics;
 /// and the wall triangles into LEVEL (<c>render_Debug</c>). It owns the four targets and the stages. Stage types follow
 /// spikes/YakFit/FIT.md "Stage per pass": a <see cref="WorldTriStage"/> CustomVeldrid stage each for passes 1, 2, 3 and
 /// 4b, and a CustomShader with BlendState.Override and the in-shader fold for 4a. Passes 5-7 (ALT, OFFS, post-process)
-/// are P8b; nothing here reaches the window.
+/// are <see cref="ScreenPasses"/>, which read LEVEL and WARP; nothing here reaches the window directly.
 /// <para>
 /// Clear colour is global GL state in the original. Every clear in passes 1-4 that sets a colour sets (0, 0, 0, 1), except
 /// WARP's (0, .5, .5, 1); pass 4 (:1502) clears with the last colour set, which is pass 3's (0, 0, 0, 1) (:1470), so it

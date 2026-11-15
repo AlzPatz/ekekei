@@ -35,6 +35,7 @@ makes a check run (the window stays 800×800).
 | `EKEKEI_INPUT_SCRIPT` | Scripted input, comma-separated `tick:press`, `tick:release` (left button), `tick:move=X/Y` (game pixels, top-left), `tick:keydown=K` and `tick:keyup=K` with K one of W, A, S, D. Example: `33:release,95:keydown=W,155:keyup=W`. Bad entries are ignored. |
 | `EKEKEI_AUTOCLICK_TICKS` | Comma-separated steps on which a left release is reported at the picture centre. |
 | `EKEKEI_DEBUG` | Exactly `1`: Tab cycles the screens (clicktoplay → splash → main). |
+| `EKEKEI_NOISE` | Exactly `0`: the post-process static is off (a black 1×1 texture is bound in place of `noise.png`), as the reference's noise-off variant b (`reference/p0/frames-b/`). Anything else keeps the static on. |
 | `EKEKEI_DUMP_TARGETS` | A directory: at each `EKEKEI_SHOT_TICKS` step on the main screen, also writes the render targets BASE, WARP, ECHO and LEVEL as raw RGBA `<dir>/<TARGET>_tick_<N>.png` (alpha kept, top row = GL's top row). Needs `EKEKEI_SHOT_DIR` and `EKEKEI_SHOT_TICKS`; `EKEKEI_SHOT_EXIT` waits for these files too. |
 
 ## Step numbering

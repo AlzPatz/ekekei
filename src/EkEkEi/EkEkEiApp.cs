@@ -27,8 +27,10 @@ namespace EkEkEi;
 /// In a check run (<see cref="WindowSettings.CheckMode"/>) the window stays 800×800; otherwise at start it grows to the
 /// largest whole multiple of 800×800 that fits the monitor's usable area. Nothing is remembered between runs.
 /// On the main screen the original's render passes 1-4b run each frame into their own targets
-/// (<see cref="RenderPipeline"/>, <see cref="QueueRenderPasses"/>); they do not reach the window yet (passes 5-7 are P8b).
-/// EKEKEI_DUMP_TARGETS writes those targets at the capture ticks (<see cref="TargetDump"/>).
+/// (<see cref="RenderPipeline"/>, <see cref="QueueRenderPasses"/>), then passes 5-7 (ALT feedback, warp view section,
+/// post-process; <see cref="ScreenPasses"/>, <see cref="QueueScreenPasses"/>) draw the game picture into outRT.
+/// EKEKEI_NOISE=0 swaps the post-process static for a black 1×1 (<see cref="NoiseSettings"/>).
+/// EKEKEI_DUMP_TARGETS writes the pass 1-4b targets at the capture ticks (<see cref="TargetDump"/>).
 /// </summary>
 public sealed class EkEkEiApp : IApplication
 {
@@ -65,8 +67,12 @@ public sealed class EkEkEiApp : IApplication
     // The JS graphics object's per-step state (pp_time, shockwaves). It outlives a re-made ekCore, so the app owns it:
     // the loop updates it every step and each core triggers into its ShockwaveSystem; the WARP pass draws its quads.
     private readonly GraphicsState _graphics = new();
-    // Render passes 1-4b (P8a) into their own targets; the window picture does not use them yet (passes 5-7 are P8b).
+    // Render passes 1-4b (P8a) into their own targets.
     private RenderPipeline? _pipeline;
+    // Render passes 5-7 (P8b): ALT feedback, OFFS, post-process into outRT.
+    private ScreenPasses? _screen;
+    // EKEKEI_NOISE=0: the post-process samples _black instead of _noise.
+    private readonly NoiseSettings _noiseSettings = NoiseSettings.FromEnvironment();
 
     private SceneManager _scenes = null!;
     private GameLoop _loop = null!;
@@ -78,6 +84,8 @@ public sealed class EkEkEiApp : IApplication
     private ICamera2D _camera = null!;
     private TextRenderer? _text;
     private ITexture _noise = null!;
+    // A black 1×1, bound in place of noise.png with EKEKEI_NOISE=0 (P0b's variant b).
+    private ITexture _black = null!;
     private ITexture _shock = null!;
     // outRT (800x800, Point sampler) is copied nearest-pixel into _prescaled (800N x 800N, Linear sampler), and
     // _prescaled is copied bilinear into the centred square _letterbox viewport of the window: "sharp bilinear". The
@@ -103,7 +111,10 @@ public sealed class EkEkEiApp : IApplication
     /// <summary>The level JSON (after <see cref="OnStartup"/>).</summary>
     public JsonDocument? Level => _level;
 
-    /// <summary>noise.png (after <see cref="CreateResources"/>), for the later render tickets.</summary>
+    /// <summary>The render passes 5-7 (after <see cref="CreateResources"/>).</summary>
+    public ScreenPasses? Screen => _screen;
+
+    /// <summary>noise.png (after <see cref="CreateResources"/>), the post-process static.</summary>
     public ITexture NoiseTextureHandle => _noise;
 
     /// <summary>shock.png, premultiplied (after <see cref="CreateResources"/>), sampled by the WARP pass.</summary>
@@ -221,8 +232,10 @@ public sealed class EkEkEiApp : IApplication
         // noise.png and shock.png are MAG NEAREST / MIN LINEAR in the original (e_graphics.js:790-795, :800-805):
         // SamplerType.PointMagLinearMin. Yak2D 1.3.0 crashed creating surfaces with it (spikes/YakFit/FIT.md item 10);
         // 1.3.1 fixed GpuSurfaceFactory.CreateGpuSurfaceFromTexture, so the Point workaround is gone.
-        // noise is loaded for P8b; nothing samples it yet.
+        // noise is the post-process static (pass 7, ScreenPasses); its MIRRORED_REPEAT is done in the shader.
         _noise = surfaces.LoadTexture(NoiseTexture, AssetSourceEnum.File, ImageFormat.PNG, SamplerType.PointMagLinearMin, false);
+        // EKEKEI_NOISE=0 binds this black 1×1 instead (only its .r is read: every static lookup gives 0).
+        _black = surfaces.CreateRgbaFromData(1, 1, new[] { new Vector4(0f, 0f, 0f, 1f) }, SamplerType.Point, false);
         // shock.png is sampled by the WARP pass. The original uploads it with UNPACK_PREMULTIPLY_ALPHA_WEBGL
         // (e_graphics.js:461) and blends with SRC_ALPHA on top, so its rgb is multiplied by a before upload (FIT.md
         // item 6; a no-op where a = 255). LoadTextureColourData gives row 0 at the top and CreateRgbaFromData takes it so.
@@ -245,6 +258,7 @@ public sealed class EkEkEiApp : IApplication
         _letterbox = services.Stages.CreateViewport((uint)_layout.X, (uint)_layout.Y, (uint)_layout.W, (uint)_layout.H);
         _capture.CreateResources(services);
         _pipeline = RenderPipeline.Create(services, _shock);
+        _screen = ScreenPasses.Create(services);
         _dump.CreateResources(services);
         _layoutStale = true;
 
@@ -424,6 +438,24 @@ public sealed class EkEkEiApp : IApplication
             _layout = next;
             _layoutStale = false;
         }
+
+        PreDrawScreenPasses(services.Stages, _scenes.Current, _screen, _loop.Tick, _graphics);
+    }
+
+    /// <summary>
+    /// On the main screen with a game core only: the frame's ALT pass for step <paramref name="tick"/> with the camera
+    /// (core.CameraX/Y) and the post-process time <see cref="GraphicsState.PpTime"/> (<see cref="ScreenPasses.PreDrawing"/>).
+    /// Nothing on other screens, so the feedback only advances on frames that also queue <see cref="QueueScreenPasses"/>.
+    /// </summary>
+    public static void PreDrawScreenPasses(
+        IStages stages, IScene current, ScreenPasses? screen, int tick, GraphicsState graphics)
+    {
+        if (screen is null || current is not MainScene { Core: { } core })
+        {
+            return;
+        }
+
+        screen.PreDrawing(stages, tick, core.CameraX, core.CameraY, graphics.PpTime);
     }
 
     public void Drawing(
@@ -446,14 +478,15 @@ public sealed class EkEkEiApp : IApplication
         queue.ClearDepth(_outRT);
         queue.Draw(_stage, _camera, _outRT);
         QueueRenderPasses(queue, _scenes.Current, _pipeline, _graphics.Shockwaves, _dump, _capture.PendingTicks);
+        QueueScreenPasses(queue, _scenes.Current, _pipeline, _screen, _noiseSettings.Enabled ? _noise : _black, _outRT);
         Present(queue, _capture, _outRT, _prescaled, _letterbox, windowRenderTarget);
     }
 
     /// <summary>
     /// The original's <c>render</c> passes 1-4b (<see cref="RenderPipeline"/>), only on the main screen with a game core
     /// (camera = core.CameraX/Y), then the render-target dump of <paramref name="pendingTicks"/> (the capture ticks of
-    /// this frame, before <see cref="Present"/> takes them). Nothing on other screens. The window picture is unchanged:
-    /// these targets reach it only through passes 5-7 (P8b), and there is no visible player in the shipped look.
+    /// this frame, before <see cref="Present"/> takes them). Nothing on other screens. These targets reach the window only
+    /// through passes 5-7 (<see cref="QueueScreenPasses"/>), and there is no visible player in the shipped look.
     /// </summary>
     public static void QueueRenderPasses(
         IRenderQueue queue, IScene current, RenderPipeline? pipeline, ShockwaveSystem shockwaves, TargetDump dump,
@@ -466,6 +499,25 @@ public sealed class EkEkEiApp : IApplication
 
         pipeline.Queue(queue, core, shockwaves);
         dump.Rendering(queue, pipeline, pendingTicks);
+    }
+
+    /// <summary>
+    /// The original's <c>render</c> passes 5-7 (<see cref="ScreenPasses"/>) after passes 1-4b and before
+    /// <see cref="Present"/>, only on the main screen with a game core: ALT feedback from the pipeline's LEVEL, the warp
+    /// view section with its WARP, and the post-process with <paramref name="noise"/> (noise.png, or the black 1×1 with
+    /// EKEKEI_NOISE=0) into the 800×800 <paramref name="outRT"/>, so capture and the sharp-bilinear present read the
+    /// finished picture unchanged. Nothing on other screens.
+    /// </summary>
+    public static void QueueScreenPasses(
+        IRenderQueue queue, IScene current, RenderPipeline? pipeline, ScreenPasses? screen, ITexture noise,
+        IRenderTarget outRT)
+    {
+        if (pipeline is null || screen is null || current is not MainScene { Core: { } })
+        {
+            return;
+        }
+
+        screen.Queue(queue, pipeline.Level, pipeline.Warp, noise, outRT);
     }
 
     /// <summary>

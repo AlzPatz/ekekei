@@ -210,19 +210,17 @@ public sealed class FitApp : IApplication
         _alt1 = surfaces.CreateRenderTarget(FitScenes.AltSize, FitScenes.AltSize, false, SamplerType.Linear, 1);
         _case4Target = surfaces.CreateRenderTarget(FitScenes.WarpSize, FitScenes.WarpSize, false, SamplerType.Linear, 1);
 
-        // Procedural textures, row 0 = top, handed to CreateRgbaFromData with no row flip: 1.3.0 mirrors them on GL.
-        // Noise and shock.png are MAG NEAREST / MIN LINEAR in the original (e_graphics.js:790-795, :800-805). Yak2D 1.3.0's
-        // point-magnification / linear-minification sampler value is broken: CreateRgbaFromData with it throws
-        // "NeoVeldridException: Resource in slot 1 does not match ResourceKind.Sampler specified in the ResourceLayout"
-        // from GpuSurfaceFactory.CreateGpuSurfaceFromTexture on both OpenGL and Vulkan (measured after P0c). Workaround:
-        // SamplerType.Point, which matches MAG NEAREST exactly; only minification differs (MIN LINEAR would blend texels
-        // where Point picks one). See FIT.md, "What did not fit".
+        // Procedural textures, row 0 = top, handed to CreateRgbaFromData with no row flip: 1.3.0+ mirrors them on GL.
+        // Noise and shock.png are MAG NEAREST / MIN LINEAR in the original (e_graphics.js:790-795, :800-805), which is
+        // SamplerType.PointMagLinearMin. Yak2D 1.3.0 crashed creating a texture with it (a missing case in
+        // GpuSurfaceFactory.CreateGpuSurfaceFromTexture passed a null sampler, FIT.md item 10); 1.3.1 fixed that, so the
+        // SamplerType.Point workaround is gone.
         _levelTexture = CreateTexture(surfaces, FitScenes.LevelTextureSize, CpuReference.GradientTexture(FitScenes.LevelTextureSize, FitScenes.LevelTextureSize), SamplerType.Linear);
-        _noiseTexture = CreateTexture(surfaces, FitScenes.NoiseTextureSize, CpuReference.NoiseTexture(FitScenes.NoiseTextureSize, FitScenes.NoiseTextureSize, FitScenes.NoiseSeed), SamplerType.Point);
+        _noiseTexture = CreateTexture(surfaces, FitScenes.NoiseTextureSize, CpuReference.NoiseTexture(FitScenes.NoiseTextureSize, FitScenes.NoiseTextureSize, FitScenes.NoiseSeed), SamplerType.PointMagLinearMin);
         _newWithBlock = CreateTexture(surfaces, FitScenes.AltSize, BlockBytes(withBlock: true), SamplerType.Linear);
         _newBlank = CreateTexture(surfaces, FitScenes.AltSize, BlockBytes(withBlock: false), SamplerType.Linear);
-        // shock.png: MAG NEAREST / MIN LINEAR (e_graphics.js:802-803); Point for the Yak2D 1.3.0 sampler bug above.
-        _shockTexture = CreateTexture(surfaces, FitScenes.ShockTextureSize, CpuReference.ShockStandIn(FitScenes.ShockTextureSize), SamplerType.Point);
+        // shock.png: MAG NEAREST / MIN LINEAR (e_graphics.js:802-803), PointMagLinearMin (works since Yak2D 1.3.1).
+        _shockTexture = CreateTexture(surfaces, FitScenes.ShockTextureSize, CpuReference.ShockStandIn(FitScenes.ShockTextureSize), SamplerType.PointMagLinearMin);
 
         // Case 1a: the yak2d draw stage with its closest blend state, the world camera's virtual resolution = target.
         _drawStage = stages.CreateDrawStage(true, BlendState.Alpha);

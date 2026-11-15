@@ -57,6 +57,13 @@ public sealed class FrameCapture
     /// <summary>Called after each completed fixed step with the number of steps done so far.</summary>
     public void OnTick(int tick) => _schedule.OnTick(tick);
 
+    /// <summary>
+    /// The listed ticks this frame's <see cref="Rendering"/> will read back (empty when none is pending or capture is
+    /// off), without taking them: the render-target dump (<see cref="TargetDump"/>) labels its read-backs with these in
+    /// the same frame, before <see cref="Rendering"/> takes them.
+    /// </summary>
+    public int[] PendingTicks => _stage == null ? [] : _schedule.PeekPending();
+
     /// <summary>Queues one read-back of the offscreen target if a listed tick happened since the last frame.</summary>
     public void Rendering(IRenderQueue queue, IRenderTarget offscreen)
     {
@@ -91,7 +98,7 @@ public sealed class FrameCapture
         {
             var width = (int)data.Width;
             var height = (int)data.Height;
-            // Rows are written in the order received (CreateSurfaceCopyDataStage readback is top-down on 1.3.0).
+            // Rows are written in the order received (CreateSurfaceCopyDataStage readback is top-down since 1.3.0).
             // Opaque: the window copy ignores alpha, and the reference frames are written opaque (reference/p0/README.md).
             var bytes = PngWriter.ToOpaqueBytes(data.Pixels, width, height);
             foreach (var tick in ticks)

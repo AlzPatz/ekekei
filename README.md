@@ -1,7 +1,7 @@
 # EkEkEi
 
 A port of the 2015 JS/WebGL tech demo EkEkEi (kept unmodified, read-only, in `legacy/altplayground.xyz/`) to a C#
-desktop app on [Yak2D](https://www.nuget.org/packages/Yak2D) 1.3.0. Linux, offline, .NET 10. Silent (no audio code).
+desktop app on [Yak2D](https://www.nuget.org/packages/Yak2D) 1.3.1. Linux, offline, .NET 10. Silent (no audio code).
 
 ## Build, test, run
 
@@ -35,6 +35,7 @@ makes a check run (the window stays 800×800).
 | `EKEKEI_INPUT_SCRIPT` | Scripted input, comma-separated `tick:press`, `tick:release` (left button), `tick:move=X/Y` (game pixels, top-left), `tick:keydown=K` and `tick:keyup=K` with K one of W, A, S, D. Example: `33:release,95:keydown=W,155:keyup=W`. Bad entries are ignored. |
 | `EKEKEI_AUTOCLICK_TICKS` | Comma-separated steps on which a left release is reported at the picture centre. |
 | `EKEKEI_DEBUG` | Exactly `1`: Tab cycles the screens (clicktoplay → splash → main). |
+| `EKEKEI_DUMP_TARGETS` | A directory: at each `EKEKEI_SHOT_TICKS` step on the main screen, also writes the render targets BASE, WARP, ECHO and LEVEL as raw RGBA `<dir>/<TARGET>_tick_<N>.png` (alpha kept, top row = GL's top row). Needs `EKEKEI_SHOT_DIR` and `EKEKEI_SHOT_TICKS`; `EKEKEI_SHOT_EXIT` waits for these files too. |
 
 ## Step numbering
 
@@ -65,3 +66,13 @@ dotnet run --project src/EkEkEi
 
 The compare prints each shot's mean absolute difference (0–255 over R, G, B) against `tick_<N>.png`. `--limits` is a
 JSON object keyed by shot name plus an optional `"mean"`; a breach or a missing PNG prints FAIL and exits 1.
+
+Render-target compare (P8a): capture with `EKEKEI_DUMP_TARGETS=/tmp/dumps` as well, then
+
+```
+python3 -I tools/frame_compare.py --targets <reference asset root> /tmp/dumps --route spawn --variant b
+```
+
+For each shot with `targets` it compares `<TARGET>_tick_<N>.png` with the asset's dump for BASE, WARP, ECHO and LEVEL
+on all four channels: BASE and LEVEL over the view window [256, 1056)², ECHO over [128, 528)², WARP whole. It prints
+the share of pixels within ±2/255 and the max error per target, and FAILs a target below 99 %.

@@ -116,6 +116,8 @@ each full-screen pass therefore writes the WebGL blend of its fragment over (0, 
       smaller than its size; Point picks one texel. That changes only minified lookups, such as pass 7's static noise
       if it is drawn below one texel per pixel. A port that needs MIN LINEAR there can do the bilinear taps in GLSL (see
       item 4) until Yak2D fixes the sampler.
+    - **Dropped on Yak2D 1.3.1** (P8a): 1.3.1 fixed the null sampler in `GpuSurfaceFactory.CreateGpuSurfaceFromTexture`, so
+      FitApp and the port create noise and shock with `SamplerType.PointMagLinearMin` again.
 
 ## Tolerance and what the reference leaves out
 
@@ -225,3 +227,4 @@ custom-veldrid at `mismatched=0` (or a count limited to triangle edges, recorded
   shift's y negated in top-down terms (item 5).
 - **Textures that are MAG NEAREST / MIN LINEAR in the original use `SamplerType.Point`** until Yak2D fixes the sampler
   (item 10).
+  - Workaround dropped on Yak2D 1.3.1 (P8a): they use `SamplerType.PointMagLinearMin`.

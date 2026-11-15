@@ -26,6 +26,9 @@ namespace EkEkEi;
 /// (EKEKEI_SHOT_DIR) the step loop runs at most one fixed step per rendered frame (<see cref="FrameCapture.Lockstep"/>).
 /// In a check run (<see cref="WindowSettings.CheckMode"/>) the window stays 800×800; otherwise at start it grows to the
 /// largest whole multiple of 800×800 that fits the monitor's usable area. Nothing is remembered between runs.
+/// On the main screen the original's render passes 1-4b run each frame into their own targets
+/// (<see cref="RenderPipeline"/>, <see cref="QueueRenderPasses"/>); they do not reach the window yet (passes 5-7 are P8b).
+/// EKEKEI_DUMP_TARGETS writes those targets at the capture ticks (<see cref="TargetDump"/>).
 /// </summary>
 public sealed class EkEkEiApp : IApplication
 {
@@ -56,10 +59,14 @@ public sealed class EkEkEiApp : IApplication
     // GameLoop.Tick counts completed fixed steps; tick N is the state after N steps (= reference tick N).
     private readonly CaptureSettings _captureSettings = CaptureSettings.FromEnvironment();
     private readonly FrameCapture _capture;
+    // EKEKEI_DUMP_TARGETS: BASE/WARP/ECHO/LEVEL read back at the capture ticks (P8a).
+    private readonly TargetDump _dump;
     private readonly EscapeGuard _escapeGuard = new();
     // The JS graphics object's per-step state (pp_time, shockwaves). It outlives a re-made ekCore, so the app owns it:
-    // the loop updates it every step and each core triggers into its ShockwaveSystem. Nothing draws it yet.
+    // the loop updates it every step and each core triggers into its ShockwaveSystem; the WARP pass draws its quads.
     private readonly GraphicsState _graphics = new();
+    // Render passes 1-4b (P8a) into their own targets; the window picture does not use them yet (passes 5-7 are P8b).
+    private RenderPipeline? _pipeline;
 
     private SceneManager _scenes = null!;
     private GameLoop _loop = null!;
@@ -87,7 +94,11 @@ public sealed class EkEkEiApp : IApplication
     public EkEkEiApp()
     {
         _capture = new FrameCapture(_captureSettings);
+        _dump = new TargetDump(TargetDumpSettings.FromEnvironment(), _captureSettings);
     }
+
+    /// <summary>The render passes 1-4b (after <see cref="CreateResources"/>).</summary>
+    public RenderPipeline? Pipeline => _pipeline;
 
     /// <summary>The level JSON (after <see cref="OnStartup"/>).</summary>
     public JsonDocument? Level => _level;
@@ -95,7 +106,7 @@ public sealed class EkEkEiApp : IApplication
     /// <summary>noise.png (after <see cref="CreateResources"/>), for the later render tickets.</summary>
     public ITexture NoiseTextureHandle => _noise;
 
-    /// <summary>shock.png (after <see cref="CreateResources"/>), for the later render tickets.</summary>
+    /// <summary>shock.png, premultiplied (after <see cref="CreateResources"/>), sampled by the WARP pass.</summary>
     public ITexture ShockTextureHandle => _shock;
 
     public StartupConfig Configure() => CreateStartupConfig(_captureSettings);
@@ -207,11 +218,15 @@ public sealed class EkEkEiApp : IApplication
     public bool CreateResources(IServices services)
     {
         var surfaces = services.Surfaces;
-        // noise.png and shock.png are MAG NEAREST / MIN LINEAR in the original (e_graphics.js:790-795, :800-805). Yak2D
-        // 1.3.0's point-mag / linear-min sampler crashes surface creation (spikes/YakFit/FIT.md item 10), so Point.
-        // Loaded for the later render tickets; nothing samples them yet.
-        _noise = surfaces.LoadTexture(NoiseTexture, AssetSourceEnum.File, ImageFormat.PNG, SamplerType.Point, false);
-        _shock = surfaces.LoadTexture(ShockTexture, AssetSourceEnum.File, ImageFormat.PNG, SamplerType.Point, false);
+        // noise.png and shock.png are MAG NEAREST / MIN LINEAR in the original (e_graphics.js:790-795, :800-805):
+        // SamplerType.PointMagLinearMin. Yak2D 1.3.0 crashed creating surfaces with it (spikes/YakFit/FIT.md item 10);
+        // 1.3.1 fixed GpuSurfaceFactory.CreateGpuSurfaceFromTexture, so the Point workaround is gone.
+        // noise is loaded for P8b; nothing samples it yet.
+        _noise = surfaces.LoadTexture(NoiseTexture, AssetSourceEnum.File, ImageFormat.PNG, SamplerType.PointMagLinearMin, false);
+        // shock.png is sampled by the WARP pass. The original uploads it with UNPACK_PREMULTIPLY_ALPHA_WEBGL
+        // (e_graphics.js:461) and blends with SRC_ALPHA on top, so its rgb is multiplied by a before upload (FIT.md
+        // item 6; a no-op where a = 255). LoadTextureColourData gives row 0 at the top and CreateRgbaFromData takes it so.
+        _shock = CreatePremultipliedTexture(surfaces, ShockTexture, SamplerType.PointMagLinearMin);
         // The minstrel_28 page, drawn as textured quads by TextRenderer from the parsed .fnt.
         var fontPage = surfaces.LoadTexture(FontPageTexture, AssetSourceEnum.File, ImageFormat.PNG, SamplerType.Linear, false);
         var font = BitmapFont.Load(
@@ -229,6 +244,8 @@ public sealed class EkEkEiApp : IApplication
             (uint)_layout.IntermediateWidth, (uint)_layout.IntermediateHeight, false, SamplerType.Linear, 1);
         _letterbox = services.Stages.CreateViewport((uint)_layout.X, (uint)_layout.Y, (uint)_layout.W, (uint)_layout.H);
         _capture.CreateResources(services);
+        _pipeline = RenderPipeline.Create(services, _shock);
+        _dump.CreateResources(services);
         _layoutStale = true;
 
         // Default size: the largest whole multiple of 800x800 that fits the monitor's usable area, once, never in a
@@ -261,6 +278,18 @@ public sealed class EkEkEiApp : IApplication
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// A texture file under the texture root, read with LoadTextureColourData (row 0 at the top on every backend since
+    /// Yak2D 1.3.0), its rgb multiplied by a (<see cref="TrianglePassMath.Premultiply"/>), and made with
+    /// CreateRgbaFromData (which takes row 0 at the top), no mipmaps.
+    /// </summary>
+    private static ITexture CreatePremultipliedTexture(ISurfaces surfaces, string name, SamplerType sampler)
+    {
+        var data = surfaces.LoadTextureColourData(name, AssetSourceEnum.File, ImageFormat.PNG);
+        TrianglePassMath.Premultiply(data.Pixels);
+        return surfaces.CreateRgbaFromData(data.Width, data.Height, data.Pixels, sampler, false);
     }
 
     /// <summary>
@@ -370,8 +399,8 @@ public sealed class EkEkEiApp : IApplication
             return false;
         }
 
-        // Also false once the last capture is written and EKEKEI_SHOT_EXIT=1.
-        return !_capture.ExitRequested;
+        // Also false once the last capture is written and EKEKEI_SHOT_EXIT=1 (and every target dump is written).
+        return !(_capture.ExitRequested && _dump.Idle);
     }
 
     public void PreDrawing(IServices services, float timeSinceLastDrawSeconds, float timeSinceLastUpdateSeconds)
@@ -416,7 +445,27 @@ public sealed class EkEkEiApp : IApplication
         queue.ClearColour(_outRT, Black);
         queue.ClearDepth(_outRT);
         queue.Draw(_stage, _camera, _outRT);
+        QueueRenderPasses(queue, _scenes.Current, _pipeline, _graphics.Shockwaves, _dump, _capture.PendingTicks);
         Present(queue, _capture, _outRT, _prescaled, _letterbox, windowRenderTarget);
+    }
+
+    /// <summary>
+    /// The original's <c>render</c> passes 1-4b (<see cref="RenderPipeline"/>), only on the main screen with a game core
+    /// (camera = core.CameraX/Y), then the render-target dump of <paramref name="pendingTicks"/> (the capture ticks of
+    /// this frame, before <see cref="Present"/> takes them). Nothing on other screens. The window picture is unchanged:
+    /// these targets reach it only through passes 5-7 (P8b), and there is no visible player in the shipped look.
+    /// </summary>
+    public static void QueueRenderPasses(
+        IRenderQueue queue, IScene current, RenderPipeline? pipeline, ShockwaveSystem shockwaves, TargetDump dump,
+        IReadOnlyList<int> pendingTicks)
+    {
+        if (pipeline is null || current is not MainScene { Core: { } core })
+        {
+            return;
+        }
+
+        pipeline.Queue(queue, core, shockwaves);
+        dump.Rendering(queue, pipeline, pendingTicks);
     }
 
     /// <summary>

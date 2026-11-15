@@ -24,6 +24,9 @@ public sealed class CaptureSchedule(IEnumerable<int> ticks)
         }
     }
 
+    /// <summary>The pending ticks (empty if none), leaving the pending list as it is.</summary>
+    public int[] PeekPending() => [.. _pending];
+
     /// <summary>The ticks to label this frame's read-back with (empty if none), clearing the pending list.</summary>
     public int[] TakePending()
     {

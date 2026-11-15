@@ -8,6 +8,7 @@ using EkEkEi.Scenes;
 using EkEkEi.Tools;
 // The port's own types, named explicitly so a same-named yak2d type could never make them ambiguous.
 using BitmapFont = EkEkEi.Graphics.BitmapFont;
+using GraphicsState = EkEkEi.Graphics.GraphicsState;
 using HeldKeys = EkEkEi.Engine.HeldKeys;
 using LevelMap = EkEkEi.Geometry.LevelMap;
 using TextRenderer = EkEkEi.Graphics.TextRenderer;
@@ -56,6 +57,9 @@ public sealed class EkEkEiApp : IApplication
     private readonly CaptureSettings _captureSettings = CaptureSettings.FromEnvironment();
     private readonly FrameCapture _capture;
     private readonly EscapeGuard _escapeGuard = new();
+    // The JS graphics object's per-step state (pp_time, shockwaves). It outlives a re-made ekCore, so the app owns it:
+    // the loop updates it every step and each core triggers into its ShockwaveSystem. Nothing draws it yet.
+    private readonly GraphicsState _graphics = new();
 
     private SceneManager _scenes = null!;
     private GameLoop _loop = null!;
@@ -142,14 +146,15 @@ public sealed class EkEkEiApp : IApplication
         // The level is loaded first: main's core (ekCore.initialise at the switch to main) builds its map from it.
         JsonDocument level = LoadLevel(AppContext.BaseDirectory);
         _level = level;
-        _scenes = new SceneManager(CreateScenes(time, () => new EkCore(LevelMap.Load(level.RootElement))));
+        _scenes = new SceneManager(CreateScenes(time, () => new EkCore(LevelMap.Load(level.RootElement), _graphics.Shockwaves)));
         var input = new StepInput(AutoclickSettings.FromEnvironment().Ticks, InputScriptSettings.FromEnvironment().Events);
         // While a listed tick awaits its read-back no step runs, so tick_N.png is the state after step N. In capture
         // runs (lockstep) no step runs either while the last completed step has not been rendered.
         _loop = new GameLoop(
             _scenes, input, _capture.OnTick,
             () => _capture.AwaitingRender || (_capture.Lockstep && _renderedTick < _loop.Tick),
-            time);
+            time,
+            _graphics);
     }
 
     /// <summary>

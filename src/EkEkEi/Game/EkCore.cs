@@ -1,5 +1,6 @@
 using EkEkEi.Engine;
 using EkEkEi.Geometry;
+using EkEkEi.Graphics;
 
 namespace EkEkEi.Game;
 
@@ -9,8 +10,8 @@ namespace EkEkEi.Game;
 /// fields stand in for <c>graphics.camera_x/_y</c> and <c>camera_last_x/_y</c> (<c>e_graphics.js:103-104</c>).
 /// <c>runRayCastScan</c> and <c>drawVisibleLevel</c> (ek_core.js:87-93) drive the <c>RayCastDriver</c>;
 /// <c>echoSystem.update</c> (:42) drives the <see cref="Game.EchoSystem"/>, <c>drawCharacter</c> (:45) puts the player
-/// circle into the echo two-tri list and <c>doTestStuff</c> (:369-381) fires an echo (and the P7 shockwave hook) every
-/// 0.7 s. <c>createSkewedWallSegments</c> (:99-263) trims the echo wall segments to the line-of-sight edgePolys and
+/// circle into the echo two-tri list and <c>doTestStuff</c> (:369-381) fires an echo and a shockwave (into the shared
+/// <see cref="ShockwaveSystem"/> given at construction) every 0.7 s. <c>createSkewedWallSegments</c> (:99-263) trims the echo wall segments to the line-of-sight edgePolys and
 /// extrudes them into slabs, and the full-wall branch of <c>updateDebug</c> (:326-366) turns each slab into two wall
 /// triangles in the <see cref="Game.DrawList"/>. The JS reaches <c>updateDebug</c> only because <c>debug = true</c>; the
 /// walls are the whole visible picture, so the port treats them as the normal path with no debug flag (Q11).
@@ -90,9 +91,17 @@ public sealed class EkCore
     /// <summary><c>map.tree.numFoundPolys</c>: after an <see cref="Update"/>, the screen query's count.</summary>
     public int FoundCount => Map.Tree.NumFoundPolys;
 
+    /// <summary>
+    /// The JS <c>graphics</c> shockwave system that <c>triggerShockWave</c> feeds (P7). It belongs to the app's
+    /// <see cref="GraphicsState"/>, which outlives a re-made core, as the JS graphics object outlives <c>ekCore</c>.
+    /// Null: pulses fire no shockwave.
+    /// </summary>
+    private readonly ShockwaveSystem? _shockwaves;
+
     // ek_core.js:30-36 initialise
-    public EkCore(LevelMap map)
+    public EkCore(LevelMap map, ShockwaveSystem? shockwaves = null)
     {
+        _shockwaves = shockwaves;
         Map = map;
         Geo = new Geo(map.Polys);
         Player = new Player(map, Geo);
@@ -387,10 +396,11 @@ public sealed class EkCore
         }
     }
 
-    // graphics.triggerShockWave(x, y, min, max, duration, intensity) (ek_core.js:379 → e_graphics.js:327): a stub
-    // hook; the shockwave is P7, which fills it.
+    // graphics.triggerShockWave(x, y, min, max, duration, intensity) (ek_core.js:379 → e_graphics.js:327): starts a
+    // wave in the shared ShockwaveSystem; its size and intensity are set by the graphics update after this frame's core.
     private void TriggerShockWave(double x, double y, double min, double max, double duration, double intensity)
     {
+        _shockwaves?.Trigger(x, y, min, max, duration, intensity);
     }
 
     // ek_core.js:326-366 updateDebug, full-wall branch: in the original this runs only because debug = true (core.js:31,

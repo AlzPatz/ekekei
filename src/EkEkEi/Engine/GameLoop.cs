@@ -1,11 +1,13 @@
+using EkEkEi.Graphics;
 using EkEkEi.Scenes;
 
 namespace EkEkEi.Engine;
 
 /// <summary>
 /// The fixed 60 Hz step loop, without yak2d, trimmed from runny's (no sound, camera, draw list or effects hook). Per
-/// step: the step's input (<see cref="StepInput.Consume"/> with the tick the step completes), the scene's Update, then
-/// any scene change the Update asked for (the old scene's Exit and the new scene's Enter, i.e. the JS screen's
+/// step: the step's input (<see cref="StepInput.Consume"/> with the tick the step completes), the scene's Update, the
+/// <paramref name="graphics"/> update (<c>graphics.update</c> after <c>game.update</c> on every frame, whatever the
+/// screen, <c>core.js:412-420</c>; null runs none), then any scene change the Update asked for (the old scene's Exit and the new scene's Enter, i.e. the JS screen's
 /// <c>initialise</c> inside <c>game.update</c>, <c>e_game.js:68-71</c>, <c>splashscreen.js:20-26</c>; the new scene's
 /// first Update is the next step), then the tick and <paramref name="onTick"/>.
 /// Step k reports tick k, the same count as the P0b reference's <c>tick</c> (programLoop frames completed): the
@@ -22,7 +24,8 @@ public sealed class GameLoop(
     StepInput input,
     Action<int>? onTick = null,
     Func<bool>? holdSteps = null,
-    StepTime? time = null)
+    StepTime? time = null,
+    GraphicsState? graphics = null)
 {
     private readonly FixedStepClock _clock = new();
     private readonly StepTime _time = time ?? StepTime.Fixed;
@@ -54,6 +57,8 @@ public sealed class GameLoop(
             // The step is numbered by the tick it completes.
             var state = input.Consume(Tick + 1);
             scenes.Current.Update(new StepContext(state, scenes));
+            // graphics.update after game.update, on every programLoop frame in every screen (core.js:412-420).
+            graphics?.Update(_time.Seconds);
             // A change asked for in this Update applies now (Exit, then the new scene's Enter). The new scene's first
             // Update is the next step.
             scenes.ApplyPendingChange();

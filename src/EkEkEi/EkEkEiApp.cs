@@ -22,7 +22,8 @@ namespace EkEkEi;
 /// target <c>outRT</c> (cleared black), and <see cref="Present"/>: frame capture reads outRT first, then outRT is
 /// scaled "sharp bilinear" into a centred square of the window with black bars (<see cref="WindowLayout"/>).
 /// Input is the mouse plus W/A/S/D held (<see cref="SampleInput"/>). A released Esc quits (<see cref="EscapeGuard"/>).
-/// Tab cycles the scenes only with EKEKEI_DEBUG=1. No audio, no fullscreen keys. With frame capture on
+/// Tab cycles the scenes only with EKEKEI_DEBUG=1. A released F11 toggles borderless fullscreen
+/// (<see cref="NextDisplayState"/>, off in check runs); Esc still quits in fullscreen. No audio. With frame capture on
 /// (EKEKEI_SHOT_DIR) the step loop runs at most one fixed step per rendered frame (<see cref="FrameCapture.Lockstep"/>).
 /// In a check run (<see cref="WindowSettings.CheckMode"/>) the window stays 800×800; otherwise at start it grows to the
 /// largest whole multiple of 800×800 that fits the monitor's usable area. Nothing is remembered between runs.
@@ -122,6 +123,9 @@ public sealed class EkEkEiApp : IApplication
 
     /// <summary>The render passes 1-4b (after <see cref="CreateResources"/>).</summary>
     public RenderPipeline? Pipeline => _pipeline;
+
+    /// <summary>The screens (after <see cref="OnStartup"/>); the tests drive them to each screen.</summary>
+    internal SceneManager Scenes => _scenes;
 
     /// <summary>The level JSON (after <see cref="OnStartup"/>).</summary>
     public JsonDocument? Level => _level;
@@ -408,6 +412,22 @@ public sealed class EkEkEiApp : IApplication
         }
     }
 
+    /// <summary>
+    /// The fullscreen key, adapted from runny's RunnyApp.NextDisplayState with F11 only (no Alt+Enter; Esc quits here
+    /// instead of leaving fullscreen): F11 released toggles between borderless fullscreen and
+    /// <see cref="DisplayState.Normal"/>. No F11 release, or a check run, gives null (no change). Exclusive fullscreen
+    /// is never chosen.
+    /// </summary>
+    public static DisplayState? NextDisplayState(DisplayState current, bool f11Released, bool checkMode)
+    {
+        if (checkMode || !f11Released)
+        {
+            return null;
+        }
+
+        return current == DisplayState.BorderlessFullScreen ? DisplayState.Normal : DisplayState.BorderlessFullScreen;
+    }
+
     public bool Update(IServices services, float timeSinceLastUpdateSeconds)
     {
         var input = services.Input;
@@ -427,7 +447,15 @@ public sealed class EkEkEiApp : IApplication
             _intendedLook = !_intendedLook;
         }
 
-        // Esc quits on its release (decision: "Esc quits"). False ends the yak2d loop.
+        // F11 toggles borderless fullscreen (off in check runs). Display is only read on an F11 release.
+        if (input.WasKeyReleasedThisFrame(KeyCode.F11)
+            && NextDisplayState(services.Display.DisplayState, true, _window.CheckMode) is { } state)
+        {
+            services.Display.SetDisplayState(state);
+        }
+
+        // Esc quits on its release (decision: "Esc quits"), in every screen and in fullscreen too, so unlike runny
+        // Esc never just leaves fullscreen. False ends the yak2d loop.
         if (_escapeGuard.RequestsQuit(
                 input.WasKeyPressedThisFrame(KeyCode.Escape), input.WasKeyReleasedThisFrame(KeyCode.Escape)))
         {

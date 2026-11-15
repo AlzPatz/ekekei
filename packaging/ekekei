@@ -1,0 +1,9 @@
+#!/bin/sh
+# Starts EkEkEi from the release folder this file lives in (also through a symlink).
+if ! command -v dotnet >/dev/null 2>&1; then
+    echo "ekekei: the .NET 10 runtime is needed (package dotnet-runtime-10.0; on Fedora: sudo dnf install dotnet-runtime-10.0)" >&2
+    exit 1
+fi
+self=$(readlink -f "$0")
+dir=${self%/*}
+exec dotnet "$dir/EkEkEi.dll" "$@"

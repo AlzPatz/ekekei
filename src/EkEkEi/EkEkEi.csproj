@@ -7,6 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>EkEkEi</RootNamespace>
+    <Version>1.0.0</Version>
+    <Product>EkEkEi</Product>
   </PropertyGroup>
 
   <!-- Silent port: no audio package (decisions e46ed1a9, 14895ecd). Silk.NET.SDL is for the window minimum size and
@@ -40,6 +42,20 @@
     <None Include="..\..\legacy\altplayground.xyz\assets\data\test_03.ekl" Link="assets\data\test_03.ekl" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\legacy\altplayground.xyz\assets\fonts\minstrel_28.fnt" Link="assets\fonts\minstrel_28.fnt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\legacy\altplayground.xyz\assets\fonts\minstrel_28_0.png" Link="assets\fonts\minstrel_28_0.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Linux release extras (as runny's): launcher, menu-entry template, its install script and the placeholder menu
+       icon, the legacy pixelpeasantsplash.png linked (never copied into the repo) as ekekei.png. Flat in the output
+       and publish folders (not under assets\); packaging/publish.sh sets the exec bits. ReleaseTests checks them. -->
+  <ItemGroup>
+    <None Include="..\..\packaging\ekekei" Link="ekekei"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\packaging\ekekei.desktop.in" Link="ekekei.desktop.in"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\packaging\install-desktop.sh" Link="install-desktop.sh"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\legacy\altplayground.xyz\assets\textures\system\pixelpeasantsplash.png" Link="ekekei.png"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

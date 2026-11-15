@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=EkEkEi
+Comment=Pixel Peasant - Concept - 2015
+Exec="@APPDIR_EXEC@/ekekei"
+Icon=@APPDIR@/ekekei.png
+Terminal=false
+Categories=Game;

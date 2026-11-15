@@ -1,7 +1,20 @@
 # EkEkEi
 
-A port of the 2015 JS/WebGL tech demo EkEkEi (kept unmodified, read-only, in `legacy/altplayground.xyz/`) to a C#
-desktop app on [Yak2D](https://www.nuget.org/packages/Yak2D) 1.3.1. Linux, offline, .NET 10. Silent (no audio code).
+EkEkEi is "Pixel Peasant - Concept - 2015" (`legacy/altplayground.xyz/index.html:46`): a 2015 JS/WebGL tech demo in
+which you move with W/A/S/D through a dark level whose walls are lit only by echoes. This repo ports it
+(the original is kept unmodified, read-only, in `legacy/altplayground.xyz/`) to a C# desktop app on
+[Yak2D](https://www.nuget.org/packages/Yak2D) 1.3.1. Linux, offline, .NET 10. Silent (no audio code). Version 1.0.0.
+
+## Controls
+
+| Key | Does |
+|---|---|
+| W / A / S / D (held) | move |
+| Left mouse button | "click to play" on the first screen |
+| Esc | quits, on every screen (click to play, splash, main) and in fullscreen too |
+| F11 | toggles borderless fullscreen (off in check runs, below) |
+| F2 | flips between the shipped and the intended look (see "Two looks") |
+| Tab | cycles the screens, only with `EKEKEI_DEBUG=1` |
 
 ## Build, test, run
 
@@ -20,7 +33,11 @@ The app opens an 800×800 window: "click to play" → a left click → a blank s
 main screen. **Esc quits.** The window is resizable (minimum 400×400); the 800×800 picture is scaled "sharp bilinear"
 (a nearest-pixel copy to the largest whole multiple that fits, then a bilinear copy into a centred square, black bars
 on the extra axis). At start the window grows to the largest whole multiple of 800×800 that fits the monitor, except
-in a check run. The keys are W/A/S/D (held), the left mouse button, Esc, F2 (flips the look, below), and Tab with `EKEKEI_DEBUG=1`.
+in a check run. The keys are in "Controls" above. In a check run the window stays 800×800 and F11 does nothing.
+
+**Drag-resize.** Yak2D up to 1.2.4 stopped drawing while the window was drag-resized; that was fixed in Yak2D 1.2.5 and
+this port uses 1.3.1. Whether it still reproduces was not re-checked by this run (it can't be observed headless);
+confirm at the gate.
 
 **Two looks.** The shipped look (the default) is what the 2015 site showed: walls lit by the echo only, and no player.
 The intended look fixes the original's attribute bug Q1 (`e_graphics.js:649` stores the `aTexCoord` location under
@@ -29,6 +46,39 @@ the player circle show; it matches the reference's variant c (`reference/p0/fram
 `--variant c-nonoise`). Shipped is the default because the port reproduces what players saw (decision e46ed1a9), and
 the player shows only behind the switch (decision 14895ecd). Turn it on with `EKEKEI_INTENDED=1` or `--intended`;
 F2 flips it at runtime and doesn't affect play (W/A/S/D and Esc are the only game keys).
+
+## Release
+
+```
+bash packaging/publish.sh [outdir]
+```
+
+builds the framework-dependent Linux release (no RuntimeIdentifier, not self-contained) into `outdir` (default
+`dist/ekekei`), from any working directory. The target machine needs the .NET 10 runtime (package
+`dotnet-runtime-10.0`; on Fedora: `sudo dnf install dotnet-runtime-10.0`). The script only empties a folder that is
+empty or that it published before (marked by `.ekekei-release`); any other folder is refused with exit 2. Only the
+Linux native libraries are kept. The release folder holds the five game files under `assets/`, plus the launcher
+`ekekei`, the menu-entry template `ekekei.desktop.in`, `install-desktop.sh` and the icon `ekekei.png`.
+
+- Run the game with `dist/ekekei/ekekei`, from any working directory (it also works through a symlink); the assets
+  are found next to the executable.
+- `bash dist/ekekei/install-desktop.sh` adds a per-user app-menu entry (`$XDG_DATA_HOME/applications/ekekei.desktop`,
+  else `~/.local/share/applications/ekekei.desktop`) for that release folder;
+  `bash dist/ekekei/install-desktop.sh --uninstall` removes it. No root needed.
+- The menu icon is a placeholder: EkEkEi has no logo of its own, so the csproj links the original's splash image
+  `legacy/altplayground.xyz/assets/textures/system/pixelpeasantsplash.png` into the release as `ekekei.png`. Swap the
+  `Include` of that item in `src/EkEkEi/EkEkEi.csproj` to change it.
+- The version, 1.0.0 (Product "EkEkEi"), comes from `src/EkEkEi/EkEkEi.csproj`.
+
+## Changed from the original
+
+- **Click-to-play text**: the first screen shows a "click to play" line; the splash after it stays blank.
+- **Esc quits** the app on every screen (and in fullscreen), as a desktop app needs a way out (decision "Esc quits").
+- **Loop cap**: the logic runs at a fixed 1/60 s step with `FixedStepClock`'s 100 ms cap, instead of the original's
+  unclamped `requestAnimationFrame` dt.
+- **Opaque output**: the post-process writes (rgb·a, 1), so the picture is opaque (Q14), instead of a translucent canvas the browser composited over the black page.
+- **No php login**: the site's php login is cut.
+- **Silent**: no audio code or packages.
 
 ## Switches
 

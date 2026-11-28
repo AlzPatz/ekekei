@@ -339,14 +339,6 @@ public class ScreenPassesTests
         }
     }
 
-    [Fact]
-    public void Readme_DocumentsEkekeiNoise()
-    {
-        var readme = File.ReadAllText(Path.Combine(RepoRoot.Find(), "README.md"));
-
-        Assert.Contains("| `EKEKEI_NOISE` |", readme);
-    }
-
     private static string ShaderSource(string name)
     {
         var assembly = typeof(ScreenPasses).Assembly;

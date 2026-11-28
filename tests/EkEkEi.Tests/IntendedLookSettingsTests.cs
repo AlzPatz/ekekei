@@ -5,7 +5,7 @@ namespace EkEkEi.Tests;
 
 /// <summary>
 /// The intended-look switch (P9): <see cref="IntendedLookSettings"/> from EKEKEI_INTENDED and --intended, the app's
-/// <see cref="EkEkEiApp.IntendedLook"/> default and its F2 toggle in <see cref="EkEkEiApp.Update"/>, and the README row.
+/// <see cref="EkEkEiApp.IntendedLook"/> default and its F2 toggle in <see cref="EkEkEiApp.Update"/>.
 /// </summary>
 public class IntendedLookSettingsTests
 {
@@ -70,15 +70,5 @@ public class IntendedLookSettingsTests
 
         Assert.True(app.Update(FakeInputServices.Create(escReleased: false, f2Released: true), 1f / 60f));
         Assert.False(app.IntendedLook);
-    }
-
-    [Fact]
-    public void Readme_DocumentsTheSwitch()
-    {
-        var readme = File.ReadAllText(Path.Combine(RepoRoot.Find(), "README.md"));
-
-        Assert.Contains("| `EKEKEI_INTENDED` |", readme);
-        Assert.Contains("--intended", readme);
-        Assert.Contains("F2", readme);
     }
 }

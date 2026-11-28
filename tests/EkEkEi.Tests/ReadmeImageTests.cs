@@ -37,13 +37,24 @@ public class ReadmeImageTests
 
         var order = new[]
         {
-            "docs/screenshots/shipped-spawn.png",
+            "docs/screenshots/shipped-walls.png",
             "docs/screenshots/shipped-corridor.png",
-            "docs/screenshots/intended-spawn.png",
+            "docs/screenshots/intended-player.png",
             "docs/screenshots/intended-rings.png",
         }.Select(p => readme.IndexOf(p, StringComparison.Ordinal)).ToList();
 
         Assert.All(order, i => Assert.True(i > section && i < controls));
         Assert.Equal(order.OrderBy(i => i), order);
+    }
+
+    /// <summary>The post-intro shots are byte-identical to asset a-df0ba4e09e982170 (no re-encode or resize).</summary>
+    [Theory]
+    [InlineData("docs/screenshots/shipped-walls.png", "3fd3f02bcb417a3974da4f9f1cfc67ded62211f9961432d4c623f55fe3cf33c1")]
+    [InlineData("docs/screenshots/intended-player.png", "9e126070e0fe7d77409cf5c182c6808e693d59cfb4de1a80f2547dc6a9d2f40e")]
+    public void Screenshot_MatchesAssetSha256(string path, string expectedSha256)
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(RepoRoot.Find(), path));
+        var actual = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+        Assert.Equal(expectedSha256, actual);
     }
 }

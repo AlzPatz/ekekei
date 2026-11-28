@@ -32,8 +32,9 @@ namespace EkEkEi;
 /// post-process; <see cref="ScreenPasses"/>, <see cref="QueueScreenPasses"/>) draw the game picture into outRT.
 /// EKEKEI_NOISE=0 swaps the post-process static for a black 1×1 (<see cref="NoiseSettings"/>).
 /// EKEKEI_DUMP_TARGETS writes the pass 1-4b targets at the capture ticks (<see cref="TargetDump"/>).
-/// EKEKEI_INTENDED=1 or the argument --intended starts in the intended look (<see cref="IntendedLookSettings"/>,
-/// <see cref="RenderPipeline.IntendedLook"/>); a released F2 flips it at runtime on any screen. Off by default.
+/// The app starts in the intended look by default (<see cref="IntendedLookSettings"/>,
+/// <see cref="RenderPipeline.IntendedLook"/>); EKEKEI_INTENDED=0 or the argument --shipped starts in the shipped look.
+/// A released F2 flips it at runtime on any screen.
 /// </summary>
 public sealed class EkEkEiApp : IApplication
 {
@@ -102,7 +103,7 @@ public sealed class EkEkEiApp : IApplication
     // The default size is applied once; a repeated CreateResources must not undo a size the user has chosen since.
     private bool _defaultSizeApplied;
 
-    // EKEKEI_INTENDED=1 / --intended at start, F2 flips it (copied onto RenderPipeline.IntendedLook each frame).
+    // On by default (off with EKEKEI_INTENDED=0 / --shipped at start), F2 flips it (copied onto RenderPipeline.IntendedLook each frame).
     private bool _intendedLook;
 
     public EkEkEiApp()
@@ -110,7 +111,7 @@ public sealed class EkEkEiApp : IApplication
     {
     }
 
-    /// <summary>The app with the command-line <paramref name="args"/> (read for <see cref="IntendedLookSettings.Flag"/>).</summary>
+    /// <summary>The app with the command-line <paramref name="args"/> (read for <see cref="IntendedLookSettings.ShippedFlag"/> and <see cref="IntendedLookSettings.Flag"/>).</summary>
     public EkEkEiApp(IReadOnlyList<string> args)
     {
         _capture = new FrameCapture(_captureSettings);
@@ -118,7 +119,7 @@ public sealed class EkEkEiApp : IApplication
         _intendedLook = IntendedLookSettings.FromEnvironment(args).Enabled;
     }
 
-    /// <summary>The intended look is on (<see cref="IntendedLookSettings"/>, F2); false by default (the shipped look).</summary>
+    /// <summary>The intended look is on (<see cref="IntendedLookSettings"/>, F2); true by default (false is the shipped look).</summary>
     public bool IntendedLook => _intendedLook;
 
     /// <summary>The render passes 1-4b (after <see cref="CreateResources"/>).</summary>

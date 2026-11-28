@@ -27,7 +27,7 @@ public class ReadmeImageTests
     }
 
     [Fact]
-    public void Readme_ScreenshotsSection_ShippedBeforeIntended_BeforeControls()
+    public void Readme_ScreenshotsSection_IsTheFourIntendedShots_BeforeControls()
     {
         var readme = File.ReadAllText(Path.Combine(RepoRoot.Find(), "README.md"));
 
@@ -35,22 +35,41 @@ public class ReadmeImageTests
         var controls = readme.IndexOf("## Controls", StringComparison.Ordinal);
         Assert.True(section >= 0 && controls > section, "Screenshots must come before Controls");
 
-        var order = new[]
+        var shots = new[]
         {
-            "docs/screenshots/shipped-walls.png",
-            "docs/screenshots/shipped-corridor.png",
-            "docs/screenshots/intended-player.png",
-            "docs/screenshots/intended-rings.png",
-        }.Select(p => readme.IndexOf(p, StringComparison.Ordinal)).ToList();
+            "docs/screenshots/intended-ring.png",
+            "docs/screenshots/intended-junction.png",
+            "docs/screenshots/intended-dot.png",
+            "docs/screenshots/intended-rays.png",
+        };
+        foreach (var shot in shots)
+        {
+            var i = readme.IndexOf(shot, StringComparison.Ordinal);
+            Assert.True(i > section && i < controls, $"not in Screenshots: {shot}");
+        }
 
-        Assert.All(order, i => Assert.True(i > section && i < controls));
-        Assert.Equal(order.OrderBy(i => i), order);
+        var referenced = HtmlImage.Matches(readme).Select(m => m.Groups[1].Value)
+            .Concat(MarkdownImage.Matches(readme).Select(m => m.Groups[1].Value))
+            .OrderBy(p => p, StringComparer.Ordinal);
+        Assert.Equal(shots.OrderBy(p => p, StringComparer.Ordinal), referenced);
     }
 
-    /// <summary>The post-intro shots are byte-identical to asset a-df0ba4e09e982170 (no re-encode or resize).</summary>
+    [Fact]
+    public void ScreenshotsFolder_HoldsExactlyTheFourIntendedShots()
+    {
+        var dir = Path.Combine(RepoRoot.Find(), "docs", "screenshots");
+        var names = Directory.GetFiles(dir).Select(f => Path.GetFileName(f)).OrderBy(n => n, StringComparer.Ordinal);
+        Assert.Equal(
+            new[] { "intended-dot.png", "intended-junction.png", "intended-rays.png", "intended-ring.png" },
+            names);
+    }
+
+    /// <summary>The shots are byte-identical to asset a-22f0307aed3bb0e8 (no re-encode or resize).</summary>
     [Theory]
-    [InlineData("docs/screenshots/shipped-walls.png", "3fd3f02bcb417a3974da4f9f1cfc67ded62211f9961432d4c623f55fe3cf33c1")]
-    [InlineData("docs/screenshots/intended-player.png", "9e126070e0fe7d77409cf5c182c6808e693d59cfb4de1a80f2547dc6a9d2f40e")]
+    [InlineData("docs/screenshots/intended-ring.png", "3cd8f8e43888796341ab45222017766af7051950e9b8957deb4e773db99fc874")]
+    [InlineData("docs/screenshots/intended-junction.png", "5c4efc3e9e9a04031ca4b27da6e7a6da3e77795c26097dbbb2c966bc17c4438c")]
+    [InlineData("docs/screenshots/intended-dot.png", "8ba2b370e8e21df164256940ddcb88e3b270745aa2cd8d677e4c4afdb87d6dae")]
+    [InlineData("docs/screenshots/intended-rays.png", "345663c273162a56bb80747cff5535ab59f5827847334a2d4f640de451d57d8c")]
     public void Screenshot_MatchesAssetSha256(string path, string expectedSha256)
     {
         var bytes = File.ReadAllBytes(Path.Combine(RepoRoot.Find(), path));

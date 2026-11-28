@@ -27,4 +27,4 @@ Ported to yak2d for nostalgia's sake.
 | Left mouse button | "click to play" on the first screen |
 | Esc | quits, on every screen (click to play, splash, main) and in fullscreen too |
 | F11 | toggles borderless fullscreen (off in check runs, below) |
-| F2 | flips between the shipped and the intended look (see "Two looks") |
+| F2 | flips between the shipped and modified look (updated ish) |

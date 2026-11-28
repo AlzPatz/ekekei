@@ -10,12 +10,12 @@ Ported to yak2d for nostalgia's sake.
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/shipped-walls.png" width="400" alt="Shipped look on the long route"><br>Shipped look on the long route, step 1400</td>
-    <td><img src="docs/screenshots/shipped-corridor.png" width="400" alt="Shipped look on the long route"><br>Shipped look on the long route, step 600</td>
+    <td><img src="docs/screenshots/shipped-walls.png" width="400"></td>
+    <td><img src="docs/screenshots/shipped-corridor.png" width="400"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/intended-player.png" width="400" alt="Intended look on the long route"><br>Intended look (F2) on the long route, step 1100: the player circle and an echo ring</td>
-    <td><img src="docs/screenshots/intended-rings.png" width="400" alt="Intended look on the long route"><br>Intended look on the long route, step 400: an echo ring spreading across the floor</td>
+    <td><img src="docs/screenshots/intended-player.png" width="400"></td>
+    <td><img src="docs/screenshots/intended-rings.png" width="400"></td>
   </tr>
 </table>
 

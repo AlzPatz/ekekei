@@ -10,12 +10,20 @@ Ported to yak2d for nostalgia's sake.
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/intended-ring.png" alt="EkEkEi" width="400"></td>
-    <td><img src="docs/screenshots/intended-junction.png" alt="EkEkEi" width="400"></td>
+    <td><img src="docs/screenshots/ekekei-1.png" alt="EkEkEi" width="400"></td>
+    <td><img src="docs/screenshots/ekekei-2.png" alt="EkEkEi" width="400"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/intended-dot.png" alt="EkEkEi" width="400"></td>
-    <td><img src="docs/screenshots/intended-rays.png" alt="EkEkEi" width="400"></td>
+    <td><img src="docs/screenshots/ekekei-3.png" alt="EkEkEi" width="400"></td>
+    <td><img src="docs/screenshots/ekekei-4.png" alt="EkEkEi" width="400"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/ekekei-5.png" alt="EkEkEi" width="400"></td>
+    <td><img src="docs/screenshots/ekekei-6.png" alt="EkEkEi" width="400"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/ekekei-7.png" alt="EkEkEi" width="400"></td>
+    <td><img src="docs/screenshots/ekekei-8.png" alt="EkEkEi" width="400"></td>
   </tr>
 </table>
 
